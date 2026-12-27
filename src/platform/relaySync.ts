@@ -1,0 +1,178 @@
+import type { DeviceIdentity, DeviceLease } from '../core/types.ts'
+import type { SyncMessage, SyncTransport } from './types.ts'
+import { LocalSyncTransport } from './localSync.ts'
+
+export interface RelayAuth {
+  relayUrl: string
+  roomId: string
+  roomToken: string
+}
+
+function roomHeaders(auth: RelayAuth): HeadersInit {
+  return {
+    'content-type': 'application/json',
+    authorization: `Bearer ${auth.roomToken}`,
+    'x-room-id': auth.roomId,
+    'x-room-token': auth.roomToken,
+  }
+}
+
+function roomQuery(auth: RelayAuth): string {
+  return `roomId=${encodeURIComponent(auth.roomId)}`
+}
+
+export class RelaySyncTransport implements SyncTransport {
+  readonly kind = 'remote' as const
+  private local: LocalSyncTransport
+  private listeners = new Set<(message: SyncMessage) => void>()
+  private readonly self: DeviceIdentity
+  private readonly auth: RelayAuth
+
+  constructor(self: DeviceIdentity, auth: RelayAuth) {
+    this.self = self
+    this.auth = auth
+    this.local = new LocalSyncTransport(self)
+    this.local.subscribe((message) => this.emit(message))
+  }
+
+  async publish(message: SyncMessage): Promise<void> {
+    await this.local.publish(message)
+    await this.post('/v1/heartbeat', { ...message, roomId: this.auth.roomId, token: this.auth.roomToken })
+  }
+
+  subscribe(handler: (message: SyncMessage) => void): () => void {
+    this.listeners.add(handler)
+    return () => this.listeners.delete(handler)
+  }
+
+  async readLease(): Promise<DeviceLease | null> {
+    try {
+      const response = await fetch(`${this.auth.relayUrl}/v1/lease?${roomQuery(this.auth)}`, {
+        headers: roomHeaders(this.auth),
+      })
+      if (response.ok) {
+        const body = (await response.json()) as { lease: DeviceLease | null }
+        return body.lease
+      }
+    } catch {
+      /* relay offline: fall back to local multi-tab lease */
+    }
+    return this.local.readLease()
+  }
+
+  async writeLease(lease: DeviceLease | null): Promise<void> {
+    await this.local.writeLease(lease)
+    await this.post('/v1/lease', {
+      device: this.self,
+      lease,
+      roomId: this.auth.roomId,
+      token: this.auth.roomToken,
+    })
+  }
+
+  async listPeers(): Promise<DeviceIdentity[]> {
+    try {
+      const response = await fetch(`${this.auth.relayUrl}/v1/peers?${roomQuery(this.auth)}`, {
+        headers: roomHeaders(this.auth),
+      })
+      if (response.ok) {
+        const body = (await response.json()) as { peers: DeviceIdentity[] }
+        return body.peers.filter((peer) => peer.deviceId !== this.self.deviceId)
+      }
+    } catch {
+      /* ignore */
+    }
+    return this.local.listPeers()
+  }
+
+  private async post(path: string, body: unknown): Promise<void> {
+    try {
+      await fetch(`${this.auth.relayUrl}${path}`, {
+        method: 'POST',
+        headers: roomHeaders(this.auth),
+        body: JSON.stringify(body),
+      })
+    } catch {
+      /* local-only mode remains valid */
+    }
+  }
+
+  private emit(message: SyncMessage): void {
+    for (const listener of this.listeners) listener(message)
+  }
+}
+
+export async function fetchRelayHealth(relayUrl: string): Promise<{
+  ok: boolean
+  vapidPublicKey: string | null
+}> {
+  if (!relayUrl) return { ok: false, vapidPublicKey: null }
+  try {
+    const response = await fetch(`${relayUrl.replace(/\/$/, '')}/health`)
+    if (!response.ok) return { ok: false, vapidPublicKey: null }
+    const body = (await response.json()) as { vapidPublicKey?: string }
+    return { ok: true, vapidPublicKey: body.vapidPublicKey ?? null }
+  } catch {
+    return { ok: false, vapidPublicKey: null }
+  }
+}
+
+export async function registerRoom(auth: RelayAuth): Promise<boolean> {
+  try {
+    const response = await fetch(`${auth.relayUrl.replace(/\/$/, '')}/v1/rooms`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ roomId: auth.roomId, token: auth.roomToken }),
+    })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+export async function subscribeWebPush(
+  auth: RelayAuth,
+  device: DeviceIdentity,
+  vapidPublicKey: string,
+): Promise<PushSubscription | null> {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null
+  const registration = await navigator.serviceWorker.ready
+  const existing = await registration.pushManager.getSubscription()
+  const subscription =
+    existing ??
+    (await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+    }))
+  await fetch(`${auth.relayUrl.replace(/\/$/, '')}/v1/subscribe`, {
+    method: 'POST',
+    headers: roomHeaders(auth),
+    body: JSON.stringify({ device, subscription, roomId: auth.roomId, token: auth.roomToken }),
+  })
+  return subscription
+}
+
+export async function uploadHorizon(
+  auth: RelayAuth,
+  device: DeviceIdentity,
+  alerts: { id: string; fireAt: number; kind: string; title: string; body: string }[],
+): Promise<void> {
+  try {
+    await fetch(`${auth.relayUrl.replace(/\/$/, '')}/v1/horizon`, {
+      method: 'POST',
+      headers: roomHeaders(auth),
+      body: JSON.stringify({ device, alerts, roomId: auth.roomId, token: auth.roomToken }),
+    })
+  } catch {
+    /* local scheduler still runs */
+  }
+}
+
+function urlBase64ToUint8Array(base64String: string): BufferSource {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = atob(base64)
+  const output = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i += 1) output[i] = raw.charCodeAt(i)
+  return output.buffer
+}
