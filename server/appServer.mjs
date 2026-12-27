@@ -5,6 +5,8 @@ import { extname, normalize, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { sql } from './db.mjs'
 import { handleMetricsRequest } from './metricsHttp.mjs'
+import { createRelayRuntime, handleRelayRequest } from './relayHttp.mjs'
+import { loadPersistedRooms, loadPersistedVapid, persistRoom } from './relayStore.mjs'
 
 const defaultDistDir = resolve('dist')
 const port = Number(process.env.PORT || 4173)
@@ -44,9 +46,10 @@ export function safeFile(pathname, distDir = defaultDistDir) {
   return { file: resolved }
 }
 
-export function createAppServer(distDir = defaultDistDir) {
-  return createServer(async (req, res) => {
+export function createAppServer(distDir = defaultDistDir, relayRuntime = createBuiltInRelay()) {
+  const server = createServer(async (req, res) => {
     try {
+      if (await handleRelayRequest(req, res, relayRuntime)) return
       if (await handleMetricsRequest(req, res)) return
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405)
@@ -87,6 +90,20 @@ export function createAppServer(distDir = defaultDistDir) {
         res.end('Server error')
       }
     }
+  })
+  relayRuntime.startScheduler()
+  server.on('close', () => relayRuntime.stopScheduler())
+  return server
+}
+
+export function createBuiltInRelay() {
+  return createRelayRuntime({
+    allowedOrigin: process.env.ALLOWED_ORIGIN || '',
+    load: async ({ rooms, setVapid }) => {
+      setVapid(await loadPersistedVapid())
+      await loadPersistedRooms(rooms)
+    },
+    persistRoom,
   })
 }
 

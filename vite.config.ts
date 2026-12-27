@@ -17,7 +17,15 @@ function metricsApiPlugin(): Plugin {
   }
 }
 
+export function normalizeBasePath(value: string | undefined): string {
+  const raw = (value ?? '/').trim() || '/'
+  if (raw === '/') return '/'
+  const withLeading = raw.startsWith('/') ? raw : `/${raw}`
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`
+}
+
 export default defineConfig({
+  base: normalizeBasePath(process.env.VITE_BASE_PATH),
   plugins: [react(), tailwindcss(), metricsApiPlugin()],
   test: {
     environment: 'jsdom',

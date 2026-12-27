@@ -15,11 +15,12 @@ TypeScript core
   clock · session · horizon · lease · DND · idle · stats · persistence
         │
 Relay
-  Node server/relay.mjs or Cloudflare Worker + Durable Object
+  GitHub Pages uses the Cloudflare Worker + Durable Object
+  Local npm start uses the built-in relay on server/appServer.mjs
   per-room lease, VAPID Web Push, room auth
 ```
 
-Usage stats are separate from the personal log. The browser sends anonymous visit, session, break, and install events to `/api/metrics`. `server/appServer.mjs` stores them in Postgres when `DATABASE_URL` is set, and in local PGlite otherwise. The published host disk is not used for these counts.
+Usage stats are separate from the personal log. The browser sends anonymous visit, session, break, and install events to `/api/metrics`. `server/appServer.mjs` stores them in Postgres when `DATABASE_URL` is set, and in local PGlite otherwise. GitHub Pages is static, so those posts are ignored and the stats view reports that counts are unavailable.
 
 The core never calls `Date.now()` internally for countdown math. Callers pass wall-clock timestamps. Remaining time is always `duration - elapsed(now)`. When the runtime wakes after a gap, `tickSession` advances from each clock's historical end time, records unacknowledged breaks as `missed`, and leaves the true remaining time in the current cycle.
 

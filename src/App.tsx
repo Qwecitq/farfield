@@ -4,6 +4,7 @@ import { useFarfield } from './app/useFarfield.ts'
 import { downloadText, exportSessionsCsv, exportSessionsJson } from './core/exportLogs.ts'
 import { formatBreakCountdown, formatCountdown, formatDurationShort } from './core/format.ts'
 import { resolvePairingJoin } from './core/pairing.ts'
+import { appRootUrl } from './platform/appPaths.ts'
 import { isBreakPhase } from './core/session.ts'
 import type { Profile, ReminderStyle } from './core/types.ts'
 
@@ -408,8 +409,8 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
   const [qrSvg, setQrSvg] = useState('')
 
   const pairingLink =
-    app.store.settings.roomId && app.store.settings.roomToken && app.store.settings.relayUrl
-      ? `${window.location.origin}/?pair=${encodeURIComponent(app.store.settings.roomId)}&token=${encodeURIComponent(app.store.settings.roomToken)}&relay=${encodeURIComponent(app.store.settings.relayUrl)}`
+    app.store.settings.roomId && app.store.settings.roomToken && app.activeRelayUrl
+      ? `${appRootUrl()}?pair=${encodeURIComponent(app.store.settings.roomId)}&token=${encodeURIComponent(app.store.settings.roomToken)}&relay=${encodeURIComponent(app.activeRelayUrl)}`
       : ''
 
   useEffect(() => {
@@ -443,10 +444,11 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
           <span>Relay URL</span>
           <input
             value={relayDraft}
-            placeholder="https://your-relay.example"
+            placeholder={app.relayBuiltIn ? 'Built-in relay' : app.relayDefault ? 'Default relay' : 'https://your-relay.example'}
             onChange={(event) => setRelayDraft(event.target.value)}
           />
         </label>
+        <p className="muted">Leave this field empty and save to use the default relay.</p>
         <div className="row">
           <button
             className="btn primary"
@@ -468,7 +470,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
             Check connection
           </button>
         </div>
-        <p className="muted">{relayMessage ?? (app.store.settings.relayUrl ? (app.relayOk ? 'Relay reachable' : 'Relay not checked yet') : 'No relay configured. Local timing still works.')}</p>
+        <p className="muted">{relayMessage ?? (app.relayBuiltIn && app.relayOk ? 'Built-in relay reachable' : app.relayDefault && app.relayOk ? 'Default relay reachable' : app.activeRelayUrl ? (app.relayOk ? 'Relay reachable' : 'Relay not checked yet') : 'No relay configured. Local timing still works.')}</p>
       </div>
       <div className="card stack">
         <h2>Pair another device</h2>
@@ -482,7 +484,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
           <>
             <p>Sync code: <span className="tabular">{app.store.settings.roomId}</span></p>
             <p className="muted">Room token: {app.store.settings.roomToken}</p>
-            {qrSvg ? <div className="qr" dangerouslySetInnerHTML={{ __html: qrSvg }} /> : <p className="muted">Save a relay URL to render a pairing QR code.</p>}
+            {qrSvg ? <div className="qr" dangerouslySetInnerHTML={{ __html: qrSvg }} /> : <p className="muted">A reachable relay is needed to render a pairing QR code.</p>}
           </>
         )}
         <label className="field">
@@ -496,7 +498,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
         <button
           className="btn"
           onClick={() => {
-            const resolved = resolvePairingJoin(joinCode, relayDraft.trim() || app.store.settings.relayUrl)
+            const resolved = resolvePairingJoin(joinCode, relayDraft.trim() || app.activeRelayUrl || app.store.settings.relayUrl)
             if (!resolved.ok) {
               setJoinMessage(resolved.error)
               return

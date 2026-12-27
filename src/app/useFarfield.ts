@@ -58,9 +58,13 @@ import type {
 } from '../core/types.ts'
 import { createPlatform } from '../platform/createPlatform.ts'
 import { WebDesktopBridge } from '../platform/desktopBridge.ts'
+import { appBasePath, serviceWorkerUrl } from '../platform/appPaths.ts'
 import {
+  configuredDefaultRelayUrl,
   fetchRelayHealth,
+  persistedRelayUrl,
   registerRoom,
+  resolveRelayUrl,
   subscribeWebPush,
   uploadHorizon,
 } from '../platform/relaySync.ts'
@@ -106,6 +110,9 @@ export function useFarfield() {
   const [lease, setLease] = useState<LeaseSnapshot | null>(null)
   const [health, setHealth] = useState<PermissionHealth | null>(null)
   const [relayOk, setRelayOk] = useState(false)
+  const [relayBuiltIn, setRelayBuiltIn] = useState(false)
+  const [relayDefault, setRelayDefault] = useState(false)
+  const [activeRelayUrl, setActiveRelayUrl] = useState(store.settings.relayUrl)
   const [statusNote, setStatusNote] = useState<string | null>(null)
   const [installHint, setInstallHint] = useState(false)
   const [presenting, setPresenting] = useState(false)
@@ -114,7 +121,7 @@ export function useFarfield() {
   const [pipSupported, setPipSupported] = useState(false)
 
   const relayAuth = {
-    relayUrl: store.settings.relayUrl,
+    relayUrl: activeRelayUrl,
     roomId: store.settings.roomId,
     roomToken: store.settings.roomToken,
   }
@@ -125,6 +132,7 @@ export function useFarfield() {
   const sessionRef = useRef(session)
   const previousSessionRef = useRef(session)
   const settingsRef = useRef(store.settings)
+  const activeRelayRef = useRef(activeRelayUrl)
   const simulationRef = useRef(simulation)
   const suspendedAtRef = useRef<number | null>(null)
   const sleepStartedRef = useRef<number | null>(null)
@@ -134,6 +142,7 @@ export function useFarfield() {
 
   sessionRef.current = session
   settingsRef.current = store.settings
+  activeRelayRef.current = activeRelayUrl
   simulationRef.current = simulation
 
   const storeRef = useRef(store)
@@ -168,10 +177,10 @@ export function useFarfield() {
     })
     if (clearAlerts) {
       await platformRef.current.notifications.cancelAll()
-      if (settingsRef.current.relayUrl && settingsRef.current.roomId && settingsRef.current.roomToken) {
+      if (activeRelayRef.current && settingsRef.current.roomId && settingsRef.current.roomToken) {
         await uploadHorizon(
           {
-            relayUrl: settingsRef.current.relayUrl,
+            relayUrl: activeRelayRef.current,
             roomId: settingsRef.current.roomId,
             roomToken: settingsRef.current.roomToken,
           },
@@ -182,10 +191,10 @@ export function useFarfield() {
       return plan
     }
     await platformRef.current.notifications.scheduleHorizon(plan)
-    if (settingsRef.current.relayUrl && settingsRef.current.roomId && settingsRef.current.roomToken) {
+    if (activeRelayRef.current && settingsRef.current.roomId && settingsRef.current.roomToken) {
       await uploadHorizon(
         {
-          relayUrl: settingsRef.current.relayUrl,
+          relayUrl: activeRelayRef.current,
           roomId: settingsRef.current.roomId,
           roomToken: settingsRef.current.roomToken,
         },
@@ -238,7 +247,9 @@ export function useFarfield() {
     void coordinatorRef.current.start()
     void platform.getPermissionHealth().then(setHealth)
     if ('serviceWorker' in navigator) {
-      void navigator.serviceWorker.register('/sw.js').then(() => platform.getPermissionHealth().then(setHealth))
+      void navigator.serviceWorker
+        .register(serviceWorkerUrl(), { scope: appBasePath() })
+        .then(() => platform.getPermissionHealth().then(setHealth))
     }
     const onMessage = (event: MessageEvent) => {
       const data = event.data
@@ -254,7 +265,13 @@ export function useFarfield() {
     const action = params.get('action')
     if (action === 'snooze') setSession((current) => snoozeBreak(current, Date.now(), 2))
     if (action === 'complete') setSession((current) => completeBreak(current, Date.now()))
-    setPendingPairing(pendingPairingFromSearch(window.location.search, settingsRef.current.relayUrl))
+    void resolveRelayUrl(settingsRef.current.relayUrl, window.location.origin).then((resolved) => {
+      setActiveRelayUrl(resolved.relayUrl)
+      setRelayBuiltIn(resolved.builtIn)
+      setRelayDefault(resolved.defaultRelay)
+      setRelayOk(resolved.ok)
+      setPendingPairing(pendingPairingFromSearch(window.location.search, resolved.relayUrl || settingsRef.current.relayUrl))
+    })
     const standalone = window.matchMedia('(display-mode: standalone)').matches
     const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
     setInstallHint(ios && !standalone)
@@ -497,18 +514,32 @@ export function useFarfield() {
 
   useEffect(() => {
     platformRef.current = createPlatform(store.device, {
-      relayUrl: store.settings.relayUrl,
+      relayUrl: activeRelayUrl,
       roomId: store.settings.roomId,
       roomToken: store.settings.roomToken,
     })
     coordinatorRef.current = new DeviceLeaseCoordinator(store.device, platformRef.current.sync)
     void coordinatorRef.current.start()
-    if (!store.settings.relayUrl) {
+    if (!activeRelayUrl) {
       setRelayOk(false)
       return
     }
-    void fetchRelayHealth(store.settings.relayUrl).then((result) => setRelayOk(result.ok))
-  }, [store.device, store.settings.relayUrl, store.settings.roomId, store.settings.roomToken])
+    void fetchRelayHealth(activeRelayUrl).then((result) => setRelayOk(result.ok))
+  }, [store.device, activeRelayUrl, store.settings.roomId, store.settings.roomToken])
+
+  useEffect(() => {
+    let cancelled = false
+    void resolveRelayUrl(store.settings.relayUrl, window.location.origin).then((resolved) => {
+      if (cancelled) return
+      setActiveRelayUrl(resolved.relayUrl)
+      setRelayBuiltIn(resolved.builtIn)
+      setRelayDefault(resolved.defaultRelay)
+      setRelayOk(resolved.ok)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [store.settings.relayUrl])
 
   useEffect(() => {
     const at = Date.now()
@@ -594,7 +625,7 @@ export function useFarfield() {
     const permission = await platformRef.current.requestNotificationPermission()
     const healthNow = await platformRef.current.getPermissionHealth()
     setHealth({ ...healthNow, notifications: permission })
-    const relay = await fetchRelayHealth(store.settings.relayUrl)
+    const relay = await fetchRelayHealth(activeRelayRef.current)
     setRelayOk(relay.ok)
     if (
       relay.ok &&
@@ -605,7 +636,7 @@ export function useFarfield() {
     ) {
       await subscribeWebPush(
         {
-          relayUrl: store.settings.relayUrl,
+          relayUrl: activeRelayRef.current,
           roomId: store.settings.roomId,
           roomToken: store.settings.roomToken,
         },
@@ -614,7 +645,7 @@ export function useFarfield() {
       )
     }
     updateSettings({ onboardingComplete: true, notificationsEnabled: permission === 'granted' })
-  }, [store.device, store.settings.relayUrl, store.settings.roomId, store.settings.roomToken, updateSettings])
+  }, [store.device, store.settings.roomId, store.settings.roomToken, updateSettings])
 
   const analytics = useMemo(() => {
     const live = toSessionLog(session, now)
@@ -663,6 +694,9 @@ export function useFarfield() {
     lease,
     health,
     relayOk,
+    relayBuiltIn,
+    relayDefault,
+    activeRelayUrl,
     statusNote,
     installHint,
     presenting,
@@ -704,22 +738,28 @@ export function useFarfield() {
       }),
     refreshHealth: () => platformRef.current.getPermissionHealth().then(setHealth),
     checkRelay: async (relayUrl: string) => {
-      const result = await fetchRelayHealth(relayUrl)
-      setRelayOk(result.ok)
+      const target = relayUrl.trim() || activeRelayRef.current || configuredDefaultRelayUrl() || window.location.origin
+      const result = await fetchRelayHealth(target)
+      if (!relayUrl.trim() || target === activeRelayRef.current) setRelayOk(result.ok)
       return result
     },
     createPairing: async () => {
+      const resolved = await resolveRelayUrl(store.settings.relayUrl, window.location.origin)
       const roomId = store.settings.roomId || `room_${randomToken(8)}`
       const roomToken = store.settings.roomToken || randomToken(24)
       updateSettings({ roomId, roomToken })
-      if (store.settings.relayUrl) {
-        await registerRoom({ relayUrl: store.settings.relayUrl, roomId, roomToken })
+      setActiveRelayUrl(resolved.relayUrl)
+      setRelayBuiltIn(resolved.builtIn)
+      setRelayDefault(resolved.defaultRelay)
+      setRelayOk(resolved.ok)
+      if (resolved.relayUrl) {
+        await registerRoom({ relayUrl: resolved.relayUrl, roomId, roomToken })
       }
       return { roomId, roomToken }
     },
     joinPairing: async (roomId: string, roomToken: string, relayUrl?: string) => {
-      const nextRelay = relayUrl || store.settings.relayUrl
-      updateSettings({ roomId, roomToken, relayUrl: nextRelay })
+      const nextRelay = relayUrl || activeRelayRef.current || store.settings.relayUrl
+      updateSettings({ roomId, roomToken, relayUrl: persistedRelayUrl(nextRelay) })
       if (nextRelay) await registerRoom({ relayUrl: nextRelay, roomId, roomToken })
     },
     confirmPendingPairing: async () => {
@@ -728,7 +768,7 @@ export function useFarfield() {
       updateSettings({
         roomId: pendingPairing.roomId,
         roomToken: pendingPairing.token,
-        relayUrl: nextRelay,
+        relayUrl: persistedRelayUrl(nextRelay),
       })
       setPendingPairing(null)
       clearPairingLocation()

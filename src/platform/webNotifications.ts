@@ -1,7 +1,6 @@
 import type { HorizonPlan, PermissionState, ScheduledAlert } from '../core/types.ts'
+import { appBasePath, serviceWorkerUrl } from './appPaths.ts'
 import type { NotificationScheduler } from './types.ts'
-
-const SW_PATH = '/sw.js'
 
 export function chooseNotificationPath(input: { hasServiceWorkerController: boolean }): 'service-worker' | 'page' {
   return input.hasServiceWorkerController ? 'service-worker' : 'page'
@@ -123,7 +122,7 @@ export class WebNotificationScheduler implements NotificationScheduler {
   private async ensureServiceWorker(): Promise<void> {
     if (!('serviceWorker' in navigator)) return
     const existing = await navigator.serviceWorker.getRegistration()
-    if (!existing) await navigator.serviceWorker.register(SW_PATH)
+    if (!existing) await navigator.serviceWorker.register(serviceWorkerUrl(), { scope: appBasePath() })
     await navigator.serviceWorker.ready
   }
 }

@@ -23,9 +23,9 @@ npm run build
 npm start
 ```
 
-`npm start` serves the production build and the metrics API on port 4173. `vite preview` does not run that API. Usage stats are at `/stats` or `/?stats=1`.
+`npm start` serves the production build, the metrics API, and the built-in pairing relay on port 4173. `vite preview` does not run those APIs. Usage stats are at `/stats` or `/?stats=1`.
 
-In the Background tab, set the relay URL to `http://127.0.0.1:8787`, save it, and check the connection. Then create a pairing code. Opening that pairing link on another device shows the relay origin and URL, and Farfield connects only after you choose Confirm.
+With `npm start`, the Background tab uses the built-in relay automatically. Create a pairing code without typing a relay URL. Opening that pairing link on another device shows the relay origin and URL, and Farfield connects only after you choose Confirm. To use a separate relay instead, run `ALLOWED_ORIGIN=http://127.0.0.1:4173 npm run relay`, save `http://127.0.0.1:8787` in the Relay URL field, and check the connection. Clear the field and save to return to the built-in relay.
 
 ## VAPID keys
 
@@ -48,9 +48,13 @@ A Safari tab on iOS cannot receive Web Push. The Home Screen web app can.
 
 Chrome or Edge → Install Farfield. Use Float timer where Document Picture-in-Picture is available. This release does not ship a native tray or menu-bar installer.
 
+## GitHub Pages
+
+The Pages workflow builds with `VITE_BASE_PATH=/farfield/` and deploys to `https://qwecitq.github.io/farfield/`. Set the repository variable `FARFIELD_RELAY_URL` to the Cloudflare Worker URL. The client then uses that relay when Background → Relay is empty. `/?stats=1` opens the stats view and reports that counts are unavailable on the static host.
+
 ## Cloudflare Workers
 
-`wrangler.toml` deploys `server/worker.mjs` with Durable Object `FarfieldRoom`. Before deploy, update `ALLOWED_ORIGIN` in `wrangler.toml` to the actual deployed app origin, for example `https://your-app.example`. The checked-in placeholder `https://farfield.example` will reject browser requests from the real app.
+`wrangler.toml` deploys `server/worker.mjs` with Durable Object `FarfieldRoom`. `ALLOWED_ORIGIN` is `https://qwecitq.github.io`, which matches the GitHub Pages origin.
 
 Also set:
 

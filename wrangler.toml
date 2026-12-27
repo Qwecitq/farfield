@@ -10,5 +10,5 @@ tag = "v1"
 new_sqlite_classes = ["FarfieldRoom"]
 
 [vars]
-ALLOWED_ORIGIN = "https://farfield.example"
+ALLOWED_ORIGIN = "https://qwecitq.github.io"
 VAPID_SUBJECT = "mailto:farfield@localhost"

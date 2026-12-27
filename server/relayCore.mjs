@@ -45,13 +45,23 @@ export function authorizeRoom(store, roomId, token) {
   return { ok: true, room }
 }
 
+export function allowedOriginList(allowedOrigin) {
+  return String(allowedOrigin || '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter(Boolean)
+}
+
 export function corsHeaders(origin, allowedOrigin) {
+  const allowed = allowedOriginList(allowedOrigin)
   const allow =
-    allowedOrigin && origin === allowedOrigin
-      ? allowedOrigin
-      : !allowedOrigin && origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
-        ? origin
-        : allowedOrigin || 'null'
+    allowed.length > 0 && origin && allowed.includes(origin)
+      ? origin
+      : allowed.length > 0
+        ? allowed[0]
+        : origin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
+          ? origin
+          : 'null'
   return {
     'access-control-allow-origin': allow,
     'access-control-allow-headers': 'content-type, authorization, x-room-token, x-room-id',

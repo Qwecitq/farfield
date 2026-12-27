@@ -63,7 +63,7 @@ export default function StatsView() {
         setError(
           reason instanceof Error && reason.message === 'token'
             ? 'Usage stats require a matching token.'
-            : 'Stats are unavailable until the Farfield server and its database are running.',
+            : 'Stats are unavailable on this static host. Open Farfield from a server that stores usage counts to view them.',
         )
       })
     return () => {

@@ -58,6 +58,9 @@ describe('per-room lease isolation and auth', () => {
     expect(corsHeaders('https://evil.example', 'https://app.example')['access-control-allow-origin']).toBe(
       'https://app.example',
     )
+    expect(corsHeaders('https://qwecitq.github.io', 'https://qwecitq.github.io')['access-control-allow-origin']).toBe(
+      'https://qwecitq.github.io',
+    )
   })
 })
 

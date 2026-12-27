@@ -23,8 +23,18 @@ function readOrCreate(storage: Storage, key: string): string {
   return created
 }
 
-export function isStatsRoute(location: Pick<Location, 'pathname' | 'search'> = window.location): boolean {
-  return location.pathname === '/stats' || new URLSearchParams(location.search).get('stats') === '1'
+export function isStatsRoute(
+  location: Pick<Location, 'pathname' | 'search'> = window.location,
+  base = typeof import.meta === 'undefined' ? '/' : import.meta.env.BASE_URL || '/',
+): boolean {
+  const prefix = base.endsWith('/') ? base : `${base}/`
+  const statsPath = `${prefix}stats`.replace(/\/{2,}/g, '/')
+  return (
+    location.pathname === '/stats' ||
+    location.pathname === statsPath ||
+    location.pathname === statsPath.replace(/\/$/, '') ||
+    new URLSearchParams(location.search).get('stats') === '1'
+  )
 }
 
 export function installMode(): 'browser' | 'standalone' {

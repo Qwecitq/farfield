@@ -1,5 +1,16 @@
-const CACHE = 'farfield-shell-v2'
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/favicon.svg', '/icons/icon-192.png', '/icons/icon-512.png']
+const CACHE = 'farfield-shell-v4'
+
+function scopeUrl(path = './') {
+  return new URL(path, self.registration.scope).href
+}
+
+function scopePath() {
+  return new URL(self.registration.scope).pathname
+}
+
+const SHELL = ['./', './index.html', './manifest.webmanifest', './favicon.svg', './icons/icon-192.png', './icons/icon-512.png'].map(
+  (path) => scopeUrl(path),
+)
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -20,17 +31,21 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
-  if (url.pathname.startsWith('/api/')) return
+  const basePath = scopePath()
+  if (!url.pathname.startsWith(basePath) && url.pathname !== basePath.replace(/\/$/, '')) return
+  if (url.pathname.startsWith(`${basePath}api/`) || url.pathname.startsWith('/api/')) return
+  if (url.pathname === '/health' || url.pathname.startsWith('/v1/')) return
+  if (url.pathname === `${basePath}health` || url.pathname.startsWith(`${basePath}v1/`)) return
 
   if (request.mode === 'navigate') {
     event.respondWith(
       fetch(request)
         .then((response) => {
           const copy = response.clone()
-          caches.open(CACHE).then((cache) => cache.put('/index.html', copy))
+          caches.open(CACHE).then((cache) => cache.put(scopeUrl('./index.html'), copy))
           return response
         })
-        .catch(() => caches.match('/index.html')),
+        .catch(() => caches.match(scopeUrl('./index.html'))),
     )
     return
   }
@@ -147,7 +162,7 @@ self.addEventListener('notificationclick', (event) => {
         target.postMessage(message)
         return target.focus()
       }
-      const url = `/?action=${encodeURIComponent(action)}`
+      const url = scopeUrl(`./?action=${encodeURIComponent(action)}`)
       return self.clients.openWindow(url)
     }),
   )

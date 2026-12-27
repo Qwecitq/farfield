@@ -49,6 +49,7 @@ export class RelaySyncTransport implements SyncTransport {
     try {
       const response = await fetch(`${this.auth.relayUrl}/v1/lease?${roomQuery(this.auth)}`, {
         headers: roomHeaders(this.auth),
+        cache: 'no-store',
       })
       if (response.ok) {
         const body = (await response.json()) as { lease: DeviceLease | null }
@@ -74,6 +75,7 @@ export class RelaySyncTransport implements SyncTransport {
     try {
       const response = await fetch(`${this.auth.relayUrl}/v1/peers?${roomQuery(this.auth)}`, {
         headers: roomHeaders(this.auth),
+        cache: 'no-store',
       })
       if (response.ok) {
         const body = (await response.json()) as { peers: DeviceIdentity[] }
@@ -102,13 +104,75 @@ export class RelaySyncTransport implements SyncTransport {
   }
 }
 
+export function builtInRelayUrl(origin = typeof window === 'undefined' ? '' : window.location.origin): string {
+  return origin.replace(/\/$/, '')
+}
+
+export function configuredDefaultRelayUrl(
+  value = typeof import.meta === 'undefined' ? '' : (import.meta.env.VITE_DEFAULT_RELAY_URL ?? ''),
+): string {
+  return value.trim().replace(/\/$/, '')
+}
+
+export function persistedRelayUrl(
+  relayUrl: string,
+  origin = typeof window === 'undefined' ? '' : window.location.origin,
+  defaultRelayUrl = configuredDefaultRelayUrl(),
+): string {
+  const trimmed = relayUrl.trim().replace(/\/$/, '')
+  if (!trimmed) return ''
+  if (origin && trimmed === builtInRelayUrl(origin)) return ''
+  if (defaultRelayUrl && trimmed === defaultRelayUrl) return ''
+  return trimmed
+}
+
+export async function resolveRelayUrl(
+  savedRelayUrl: string,
+  origin = typeof window === 'undefined' ? '' : window.location.origin,
+  defaultRelayUrl = configuredDefaultRelayUrl(),
+): Promise<{
+  relayUrl: string
+  builtIn: boolean
+  defaultRelay: boolean
+  ok: boolean
+  vapidPublicKey: string | null
+}> {
+  const saved = savedRelayUrl.trim()
+  if (saved) {
+    const health = await fetchRelayHealth(saved)
+    return {
+      relayUrl: saved.replace(/\/$/, ''),
+      builtIn: false,
+      defaultRelay: false,
+      ok: health.ok,
+      vapidPublicKey: health.vapidPublicKey,
+    }
+  }
+  const preset = defaultRelayUrl.trim().replace(/\/$/, '')
+  if (preset) {
+    const health = await fetchRelayHealth(preset)
+    return {
+      relayUrl: preset,
+      builtIn: false,
+      defaultRelay: true,
+      ok: health.ok,
+      vapidPublicKey: health.vapidPublicKey,
+    }
+  }
+  const builtIn = builtInRelayUrl(origin)
+  if (!builtIn) return { relayUrl: '', builtIn: false, defaultRelay: false, ok: false, vapidPublicKey: null }
+  const health = await fetchRelayHealth(builtIn)
+  if (!health.ok) return { relayUrl: '', builtIn: false, defaultRelay: false, ok: false, vapidPublicKey: null }
+  return { relayUrl: builtIn, builtIn: true, defaultRelay: false, ok: true, vapidPublicKey: health.vapidPublicKey }
+}
+
 export async function fetchRelayHealth(relayUrl: string): Promise<{
   ok: boolean
   vapidPublicKey: string | null
 }> {
   if (!relayUrl) return { ok: false, vapidPublicKey: null }
   try {
-    const response = await fetch(`${relayUrl.replace(/\/$/, '')}/health`)
+    const response = await fetch(`${relayUrl.replace(/\/$/, '')}/health`, { cache: 'no-store' })
     if (!response.ok) return { ok: false, vapidPublicKey: null }
     const body = (await response.json()) as { vapidPublicKey?: string }
     return { ok: true, vapidPublicKey: body.vapidPublicKey ?? null }

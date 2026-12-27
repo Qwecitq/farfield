@@ -73,6 +73,9 @@ export class FarfieldRoom {
       if (request.method === 'GET' && url.pathname === '/v1/horizon') {
         return json({ alerts: room.horizon }, 200, origin, allowedOrigin)
       }
+      if (request.method === 'GET' && url.pathname === '/v1/dispatch-log') {
+        return json({ log: room.dispatchLog }, 200, origin, allowedOrigin)
+      }
       if (request.method === 'POST' && url.pathname === '/v1/lease') {
         if (body.device) room.devices.set(body.device.deviceId, body.device)
         if (body.lease) room.lease = body.lease
@@ -187,6 +190,17 @@ function reviveRoom(saved) {
   }
 }
 
+const roomCreates = []
+
+function metricsNoOp(request, origin, allowedOrigin) {
+  const url = new URL(request.url)
+  if (!url.pathname.startsWith('/api/metrics')) return null
+  if (request.method === 'POST' && url.pathname === '/api/metrics/events') {
+    return json({ ok: true, stored: false }, 202, origin, allowedOrigin)
+  }
+  return json({ error: 'metrics_unavailable' }, 404, origin, allowedOrigin)
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
@@ -198,6 +212,8 @@ export default {
     if (url.pathname === '/health') {
       return json({ ok: true, vapidPublicKey: env.VAPID_PUBLIC_KEY || null }, 200, origin, allowedOrigin)
     }
+    const metrics = metricsNoOp(request, origin, allowedOrigin)
+    if (metrics) return metrics
 
     let roomId = request.headers.get('x-room-id') || url.searchParams.get('roomId') || ''
     if (!roomId && request.method === 'POST') {
@@ -209,6 +225,12 @@ export default {
         const status = error && error.status === 413 ? 413 : 400
         return json({ error: error instanceof Error ? error.message : 'bad_request' }, status, origin, allowedOrigin)
       }
+    }
+    if (request.method === 'POST' && url.pathname === '/v1/rooms') {
+      const now = Date.now()
+      while (roomCreates.length && now - roomCreates[0] > 60_000) roomCreates.shift()
+      if (roomCreates.length >= 30) return json({ error: 'rate_limited' }, 429, origin, allowedOrigin)
+      roomCreates.push(now)
     }
     if (!roomId) return json({ error: 'missing_room_auth' }, 401, origin, allowedOrigin)
     const id = env.ROOMS.idFromName(roomId)
