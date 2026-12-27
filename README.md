@@ -2,9 +2,62 @@
 
 A calm 20-20-20 eye-rest timer for academic and scientific work.
 
-Live demo: [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot)
-
 Every twenty minutes of screen time, Farfield asks you to look about twenty feet away for twenty seconds. The timer is built for reading, writing, coding, and analysis: quiet enough to leave open, strict enough to keep the habit.
+
+**Open the live app:** [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot)
+
+No account or payment is required. Open that link in a browser and start a session, or install Farfield on your phone or computer using the steps below.
+
+## How to Use & Install Farfield
+
+### Quick Start (How to Use)
+
+1. Open [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot) in your browser.
+2. On the **Focus** tab, choose a workflow if you want one, then tap **Start**. The default is classic 20-20-20: about 20 minutes of work, then a 20-second look-away break. You can also pick a research preset or a custom workflow.
+3. When a break is due, look about 20 feet away until the countdown ends. Tap **Complete**, **Snooze**, or **Skip** if you need to.
+4. To change work or break length, open the **Workflows** tab. Edit the micro-break interval, break length, and related timing, then save. Sound and reminder style live on the same workflow. For alerts when Farfield is in the background, open the **Background** tab and enable notifications.
+5. During a talk, lecture, or screen share, tap **Presenting** on the Focus screen. Farfield holds due breaks until you turn Presenting off, so the timer stays out of the way.
+6. To keep a laptop and phone in sync, open the **Background** tab, create a pairing code on one device, then open that pairing link or enter the code on the other device. Farfield shows the relay address and connects only after you confirm.
+
+### Install on Your Phone or Computer
+
+Farfield is a web app. You install it from the browser. An app store account is not required.
+
+#### iPhone & iPad (Safari)
+
+1. Open [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot) in **Safari**.
+2. Tap **Share**.
+3. Tap **Add to Home Screen**.
+4. Tap **Add**.
+5. Open Farfield from the new Home Screen icon. If you want alerts, enable notifications inside the installed app. A Safari tab cannot receive those notifications. Use iOS 16.4 or later.
+
+#### Android (Chrome / Edge)
+
+1. Open [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot) in Chrome or Edge.
+2. Tap the browser menu (**⋮**).
+3. Tap **Install app** or **Add to Home screen**.
+4. Confirm the install.
+5. Open Farfield from the home-screen icon. Enable notifications there if you want alerts.
+
+#### Mac (Safari or Chrome / Edge)
+
+**Safari (macOS Sonoma or later)**
+
+1. Open [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot) in Safari.
+2. Choose **File → Add to Dock...**.
+3. Open Farfield from the Dock.
+
+**Chrome / Edge**
+
+1. Open [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot) in Chrome or Edge.
+2. Click the **Install** icon on the right side of the address bar.
+3. Confirm the install, then open Farfield from the Dock or Applications.
+
+#### Windows PC (Chrome or Edge)
+
+1. Open [https://farfield.apps.grok.bot](https://farfield.apps.grok.bot) in Chrome or Edge.
+2. Click the **Install** icon on the right side of the address bar, or open the browser menu and choose **Apps → Install this site as an app**.
+3. Confirm the install. Pin Farfield to the taskbar if you want it there.
 
 ## Design
 
@@ -21,18 +74,6 @@ Research presets cover classic 20-20-20, deep reading, coding, manuscript writin
 - Document Picture-in-Picture mini-timer on supporting desktop browsers
 - Installable PWA, service worker, and optional per-room Web Push relay
 - Cross-device pairing with a QR code, with a confirmation step that shows the relay address before connecting
-
-## Install
-
-Farfield is a progressive web app. No app store account is required.
-
-**macOS.** Open Farfield in Chrome or Edge, then use the install icon in the address bar, or File → Add to Dock in Safari. After install, open Farfield from the Dock.
-
-**Windows.** Open Farfield in Chrome or Edge and choose Install Farfield. Pin the installed app if you want it on the taskbar.
-
-**iPhone and iPad.** Use Safari, iOS 16.4 or later. Tap Share → Add to Home Screen, then open Farfield from that icon. A Safari tab cannot receive Web Push. Notifications work from the Home Screen app.
-
-**Android.** Open Farfield in Chrome and choose Install app or Add to Home screen. Open it from the home-screen icon before enabling notifications.
 
 ## Architecture and cost
 
