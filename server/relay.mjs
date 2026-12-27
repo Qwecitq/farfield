@@ -14,7 +14,7 @@ import {
   extractRoomAuth,
   leaseActive,
 } from './relayCore.mjs'
-import { generateVapidKeys, sendWebPush } from './webpushCrypto.mjs'
+import { generateVapidKeys, isAllowedPushSubscription, sendWebPush } from './webpushCrypto.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const dataDir = join(root, 'server/.data')
@@ -181,6 +181,9 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/v1/subscribe') {
       if (body.device) room.devices.set(body.device.deviceId, body.device)
+      if (body.subscription && !isAllowedPushSubscription(body.subscription)) {
+        return send(res, 400, { error: 'invalid_subscription' }, origin)
+      }
       if (body.device?.deviceId && body.subscription) {
         room.subscriptions.set(body.device.deviceId, {
           device: body.device,

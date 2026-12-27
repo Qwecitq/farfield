@@ -1,6 +1,58 @@
 import type { ChimeTone } from '../core/types.ts'
 
+export type ChimeCue = 'break-start' | 'break-end'
+
+export interface ChimeNote {
+  freq: number
+  type: OscillatorType
+  gain: number
+  startOffset: number
+  duration: number
+  attack: number
+}
+
+export interface ChimeMotif {
+  tone: ChimeTone
+  cue: ChimeCue
+  notes: ChimeNote[]
+  peakGain: number
+}
+
 let context: AudioContext | null = null
+let unlocked = false
+
+const MOTIFS: Record<ChimeTone, Record<ChimeCue, ChimeNote[]>> = {
+  soft: {
+    'break-start': [
+      { freq: 523.25, type: 'sine', gain: 0.22, startOffset: 0, duration: 0.95, attack: 0.06 },
+      { freq: 392.0, type: 'sine', gain: 0.2, startOffset: 0.3, duration: 1.15, attack: 0.07 },
+    ],
+    'break-end': [
+      { freq: 392.0, type: 'sine', gain: 0.2, startOffset: 0, duration: 0.9, attack: 0.06 },
+      { freq: 587.33, type: 'sine', gain: 0.24, startOffset: 0.28, duration: 1.2, attack: 0.06 },
+    ],
+  },
+  bell: {
+    'break-start': [
+      { freq: 987.77, type: 'sine', gain: 0.18, startOffset: 0, duration: 1.05, attack: 0.04 },
+      { freq: 659.25, type: 'sine', gain: 0.16, startOffset: 0.22, duration: 1.25, attack: 0.05 },
+    ],
+    'break-end': [
+      { freq: 659.25, type: 'sine', gain: 0.16, startOffset: 0, duration: 0.95, attack: 0.04 },
+      { freq: 1046.5, type: 'sine', gain: 0.2, startOffset: 0.24, duration: 1.3, attack: 0.05 },
+    ],
+  },
+  wood: {
+    'break-start': [
+      { freq: 392.0, type: 'triangle', gain: 0.26, startOffset: 0, duration: 0.7, attack: 0.03 },
+      { freq: 293.66, type: 'triangle', gain: 0.24, startOffset: 0.2, duration: 0.85, attack: 0.04 },
+    ],
+    'break-end': [
+      { freq: 329.63, type: 'triangle', gain: 0.24, startOffset: 0, duration: 0.7, attack: 0.03 },
+      { freq: 440.0, type: 'triangle', gain: 0.26, startOffset: 0.18, duration: 0.9, attack: 0.04 },
+    ],
+  },
+}
 
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null
@@ -10,46 +62,78 @@ function getContext(): AudioContext | null {
   return context
 }
 
+export function chimeMotif(tone: ChimeTone, cue: ChimeCue): ChimeMotif {
+  const notes = MOTIFS[tone][cue]
+  return {
+    tone,
+    cue,
+    notes,
+    peakGain: Math.max(...notes.map((note) => note.gain)),
+  }
+}
+
+export function resetAudioForTests(): void {
+  context = null
+  unlocked = false
+}
+
+function playSilentUnlock(ctx: AudioContext): void {
+  const buffer = ctx.createBuffer(1, 1, ctx.sampleRate || 22050)
+  const source = ctx.createBufferSource()
+  source.buffer = buffer
+  source.connect(ctx.destination)
+  source.start(0)
+}
+
 export async function unlockAudio(): Promise<void> {
   const ctx = getContext()
-  if (ctx && ctx.state === 'suspended') await ctx.resume()
+  if (!ctx) return
+  if (ctx.state !== 'running') {
+    try {
+      await ctx.resume()
+    } catch {
+      return
+    }
+  }
+  if (ctx.state === 'running' && !unlocked) {
+    playSilentUnlock(ctx)
+    unlocked = true
+  }
 }
 
-function tonePartials(tone: ChimeTone): { freq: number; type: OscillatorType; gain: number }[] {
-  if (tone === 'bell') {
-    return [
-      { freq: 784, type: 'sine', gain: 0.045 },
-      { freq: 1174, type: 'sine', gain: 0.02 },
-    ]
+export function installAudioUnlock(): () => void {
+  if (typeof window === 'undefined') return () => undefined
+  const onGesture = () => {
+    void unlockAudio()
   }
-  if (tone === 'wood') {
-    return [
-      { freq: 392, type: 'triangle', gain: 0.05 },
-      { freq: 523, type: 'sine', gain: 0.018 },
-    ]
+  window.addEventListener('pointerdown', onGesture)
+  window.addEventListener('keydown', onGesture)
+  return () => {
+    window.removeEventListener('pointerdown', onGesture)
+    window.removeEventListener('keydown', onGesture)
   }
-  return [
-    { freq: 523.25, type: 'sine', gain: 0.04 },
-    { freq: 659.25, type: 'sine', gain: 0.028 },
-  ]
 }
 
-export async function playChime(tone: ChimeTone): Promise<void> {
+export async function playChime(tone: ChimeTone, cue: ChimeCue = 'break-start'): Promise<void> {
   const ctx = getContext()
   if (!ctx) return
-  if (ctx.state === 'suspended') await ctx.resume()
+  await unlockAudio()
+  const motif = chimeMotif(tone, cue)
   const now = ctx.currentTime
-  for (const partial of tonePartials(tone)) {
+  for (const note of motif.notes) {
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
-    osc.type = partial.type
-    osc.frequency.value = partial.freq
-    gain.gain.setValueAtTime(0.0001, now)
-    gain.gain.exponentialRampToValueAtTime(partial.gain, now + 0.03)
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.15)
+    const start = now + note.startOffset
+    const attackAt = start + note.attack
+    const end = start + note.duration
+    osc.type = note.type
+    osc.frequency.value = note.freq
+    gain.gain.setValueAtTime(0.0001, start)
+    gain.gain.exponentialRampToValueAtTime(note.gain, attackAt)
+    gain.gain.exponentialRampToValueAtTime(0.0001, end)
     osc.connect(gain)
     gain.connect(ctx.destination)
-    osc.start(now)
-    osc.stop(now + 1.2)
+    osc.start(start)
+    osc.stop(end + 0.02)
   }
 }

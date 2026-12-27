@@ -11,7 +11,7 @@ import {
   leaseActive,
   readLimitedBody,
 } from './relayCore.mjs'
-import { sendWebPush } from './webpushCrypto.mjs'
+import { isAllowedPushSubscription, sendWebPush } from './webpushCrypto.mjs'
 
 function json(body, status, origin, allowedOrigin) {
   return new Response(JSON.stringify(body), {
@@ -87,6 +87,9 @@ export class FarfieldRoom {
       }
       if (request.method === 'POST' && url.pathname === '/v1/subscribe') {
         if (body.device) room.devices.set(body.device.deviceId, body.device)
+        if (body.subscription && !isAllowedPushSubscription(body.subscription)) {
+          return json({ error: 'invalid_subscription' }, 400, origin, allowedOrigin)
+        }
         if (body.device?.deviceId && body.subscription) {
           room.subscriptions.set(body.device.deviceId, {
             device: body.device,

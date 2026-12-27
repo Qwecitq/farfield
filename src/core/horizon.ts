@@ -1,6 +1,7 @@
 import { remainingMs } from './clock.ts'
 import type { BreakKind, HorizonPlan, ScheduledAlert, SessionState } from './types.ts'
 import { nextFocusDurationMs } from './session.ts'
+import { breakEndAlertId, breakEndCopy, breakEndTag } from './breakEnd.ts'
 
 export const IOS_PENDING_NOTIFICATION_LIMIT = 64
 export const DEFAULT_ROLLING_WINDOW = 48
@@ -125,6 +126,19 @@ export function generateHorizon(state: SessionState, options: HorizonOptions): H
     }
 
     const kind = projection.pendingBreak ?? 'micro'
+    uncappedCount += 1
+    if (fireAt > now && fireAt <= horizonEnd && alerts.length < rollingWindow) {
+      const copy = breakEndCopy(kind)
+      alerts.push({
+        id: breakEndAlertId(kind, fireAt),
+        fireAt,
+        kind,
+        title: copy.title,
+        body: copy.body,
+        tag: breakEndTag(kind),
+        cue: 'return',
+      })
+    }
     const afterBreak: SessionState = {
       ...state,
       focusIntervalsCompleted:

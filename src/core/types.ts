@@ -123,6 +123,8 @@ export interface ScheduledAlert {
   kind: BreakKind
   title: string
   body: string
+  tag?: string
+  cue?: 'start' | 'return'
 }
 
 export interface HorizonPlan {

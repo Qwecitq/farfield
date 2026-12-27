@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createVapidJwt, encryptPayload, generateVapidKeys } from './webpushCrypto.mjs'
+import { allowedPushEndpoint, createVapidJwt, encryptPayload, generateVapidKeys, sendWebPush } from './webpushCrypto.mjs'
 
 function b64urlToBytes(value) {
   const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4)
@@ -46,5 +46,49 @@ describe('Web Crypto VAPID and payload encryption', () => {
     )
     expect(record.byteLength).toBeGreaterThan(86)
     expect(record[20]).toBe(65)
+  })
+})
+
+describe('push endpoint allowlist', () => {
+  it('accepts known browser push services and rejects other destinations', () => {
+    expect(allowedPushEndpoint('https://fcm.googleapis.com/fcm/send/abc')?.hostname).toBe('fcm.googleapis.com')
+    expect(allowedPushEndpoint('https://updates.push.services.mozilla.com/wpush/v2/abc')?.hostname).toBe(
+      'updates.push.services.mozilla.com',
+    )
+    expect(allowedPushEndpoint('https://web.push.apple.com/abc')?.hostname).toBe('web.push.apple.com')
+    expect(allowedPushEndpoint('https://wns2-am3p.notify.windows.com/w/?token=abc')?.hostname).toBe(
+      'wns2-am3p.notify.windows.com',
+    )
+
+    expect(allowedPushEndpoint('https://push.example/sub')).toBeNull()
+    expect(allowedPushEndpoint('https://127.0.0.1/latest/meta-data')).toBeNull()
+    expect(allowedPushEndpoint('http://fcm.googleapis.com/fcm/send/abc')).toBeNull()
+    expect(allowedPushEndpoint('https://fcm.googleapis.com.evil.example/fcm/send/abc')).toBeNull()
+    expect(allowedPushEndpoint('https://user:pass@fcm.googleapis.com/fcm/send/abc')).toBeNull()
+    expect(allowedPushEndpoint('https://fcm.googleapis.com:8443/fcm/send/abc')).toBeNull()
+  })
+
+  it('does not fetch a subscription endpoint outside the allowlist', async () => {
+    const originalFetch = globalThis.fetch
+    let called = false
+    globalThis.fetch = async () => {
+      called = true
+      return new Response(null, { status: 201 })
+    }
+    try {
+      await expect(
+        sendWebPush(
+          {
+            endpoint: 'https://127.0.0.1/internal',
+            keys: { p256dh: 'abc', auth: 'def' },
+          },
+          'payload',
+          { subject: 'mailto:farfield@localhost', publicKey: 'pub', privateKey: 'priv' },
+        ),
+      ).rejects.toThrow(/push_endpoint_rejected/)
+      expect(called).toBe(false)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })

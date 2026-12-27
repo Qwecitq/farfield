@@ -269,6 +269,11 @@ function ProfilesView({ app }: { app: ReturnType<typeof useFarfield> }) {
           />
           Play chime
         </label>
+        <div className="row">
+          <button className="text-btn" type="button" onClick={() => void app.testChime(draft.chimeTone)}>
+            Test chime
+          </button>
+        </div>
         <label className="row">
           <input
             type="checkbox"

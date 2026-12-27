@@ -7,7 +7,8 @@ export function chooseNotificationPath(input: { hasServiceWorkerController: bool
   return input.hasServiceWorkerController ? 'service-worker' : 'page'
 }
 
-export function notificationTag(alert: { id?: string; kind?: string }): string {
+export function notificationTag(alert: { id?: string; kind?: string; tag?: string }): string {
+  if (alert.tag) return alert.tag
   if (alert.kind === 'macro' || alert.kind === 'micro') return `farfield-${alert.kind}`
   return alert.id || 'farfield-break'
 }

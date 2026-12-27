@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { playChime, unlockAudio } from '../audio/chime.ts'
+import { installAudioUnlock, playChime, unlockAudio } from '../audio/chime.ts'
+import { decideBreakEndAlert, planBreakEndAlert } from '../core/breakEnd.ts'
 import { DeviceLeaseCoordinator } from '../core/coordinator.ts'
 import { decideAlert } from '../core/dnd.ts'
 import { formatCountdown } from '../core/format.ts'
@@ -128,6 +129,7 @@ export function useFarfield() {
   const suspendedAtRef = useRef<number | null>(null)
   const sleepStartedRef = useRef<number | null>(null)
   const lastAlertKey = useRef<string | null>(null)
+  const lastBreakEndKey = useRef<string | null>(null)
   const lastInputAt = useRef(Date.now())
 
   sessionRef.current = session
@@ -215,7 +217,7 @@ export function useFarfield() {
       reminderStyle: state.profile.reminderStyle,
     })
     setStatusNote(decision.reason)
-    if (decision.playChime) await playChime(state.profile.chimeTone)
+    if (decision.playChime) await playChime(state.profile.chimeTone, 'break-start')
     if (decision.showOsNotification) {
       await platformRef.current.notifications.showImmediate({
         id: `farfield-${state.currentBreakKind ?? 'micro'}`,
@@ -258,11 +260,42 @@ export function useFarfield() {
     setInstallHint(ios && !standalone)
     recordAppOpen()
     const stopInstallMetrics = listenForInstallMetrics()
+    const stopAudioUnlock = installAudioUnlock()
     return () => {
       coordinatorRef.current.stop()
       navigator.serviceWorker?.removeEventListener('message', onMessage)
       stopInstallMetrics()
+      stopAudioUnlock()
     }
+  }, [])
+
+  const announceBreakEnd = useCallback(async (previous: SessionState, next: SessionState, at: number) => {
+    const permission = simulationRef.current.permissionOverride ?? (await platformRef.current.notifications.getPermission())
+    const snapshot = coordinatorRef.current.snapshot(at)
+    const decision = decideBreakEndAlert({
+      dndPolicy: settingsRef.current.dndPolicy,
+      dndActive: simulationRef.current.dndActive,
+      presentationActive: presentingRef.current || simulationRef.current.presentationActive,
+      presentationPolicy: settingsRef.current.presentationPolicy,
+      muted: settingsRef.current.muted,
+      chimeEnabled: next.profile.chimeEnabled,
+      notificationsEnabled: settingsRef.current.notificationsEnabled && next.profile.notificationsEnabled,
+      permissionGranted: permission === 'granted',
+      isPrimaryDevice: snapshot.role !== 'follower' && !simulationRef.current.virtualPeerHoldsLease,
+      tabVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+      reminderStyle: next.profile.reminderStyle,
+    })
+    const plan = planBreakEndAlert({
+      previous,
+      next,
+      lastKey: lastBreakEndKey.current,
+      decision,
+      at,
+    })
+    lastBreakEndKey.current = plan.nextKey
+    if (!plan.event) return
+    if (plan.playChime) await playChime(next.profile.chimeTone, 'break-end')
+    if (plan.notification) await platformRef.current.notifications.showImmediate(plan.notification)
   }, [])
 
   useEffect(() => {
@@ -272,7 +305,8 @@ export function useFarfield() {
     const completed = session.breaks.filter((item) => item.outcome === 'completed').length
     const previouslyCompleted = previous.breaks.filter((item) => item.outcome === 'completed').length
     if (completed > previouslyCompleted) void recordMetric('break_completed')
-  }, [session])
+    void announceBreakEnd(previous, session, Date.now())
+  }, [session, announceBreakEnd])
 
   useEffect(() => {
     let frame = 0
@@ -645,7 +679,14 @@ export function useFarfield() {
     snooze: (minutes: 2 | 5) => setSession((current) => snoozeBreak(current, Date.now(), minutes)),
     skip: () => setSession((current) => skipBreak(current, Date.now())),
     complete: () => setSession((current) => completeBreak(current, Date.now())),
-    practice: () => setSession((current) => practiceEyeRest(current, Date.now())),
+    practice: () => {
+      void unlockAudio()
+      setSession((current) => practiceEyeRest(current, Date.now()))
+    },
+    testChime: async (tone: Profile['chimeTone']) => {
+      await unlockAudio()
+      await playChime(tone, 'break-start')
+    },
     setTask: (label: string) => setSession((current) => setTaskLabel(current, label)),
     selectProfile,
     saveProfile,

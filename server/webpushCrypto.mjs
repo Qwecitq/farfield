@@ -82,8 +82,51 @@ export async function encryptPayload(subscription, payload) {
   return concat(salt, rs, new Uint8Array([localPublic.length]), localPublic, cipher)
 }
 
+const EXACT_PUSH_HOSTS = new Set([
+  'android.googleapis.com',
+  'fcm.googleapis.com',
+  'jmt17.google.com',
+  'updates.push.services.mozilla.com',
+  'updates-autopush.stage.mozaws.net',
+  'updates-autopush.dev.mozaws.net',
+])
+
+const PUSH_HOST_SUFFIXES = ['notify.windows.com', 'push.apple.com']
+
+function hostnameAllowed(hostname) {
+  const host = hostname.toLowerCase().replace(/\.$/, '')
+  if (!host || host.includes(':') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false
+  if (EXACT_PUSH_HOSTS.has(host)) return true
+  return PUSH_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+}
+
+export function allowedPushEndpoint(endpoint) {
+  if (typeof endpoint !== 'string' || endpoint.length === 0 || endpoint.length > 2048) return null
+  let url
+  try {
+    url = new URL(endpoint)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'https:') return null
+  if (url.username || url.password) return null
+  if (url.port && url.port !== '443') return null
+  if (!hostnameAllowed(url.hostname)) return null
+  return url
+}
+
+export function isAllowedPushSubscription(subscription) {
+  if (!subscription || typeof subscription !== 'object') return false
+  if (!allowedPushEndpoint(subscription.endpoint)) return false
+  const keys = subscription.keys
+  return Boolean(keys && typeof keys.p256dh === 'string' && keys.p256dh && typeof keys.auth === 'string' && keys.auth)
+}
+
 export async function sendWebPush(subscription, payload, vapid) {
-  const endpoint = new URL(subscription.endpoint)
+  const endpoint = allowedPushEndpoint(subscription?.endpoint)
+  if (!endpoint || !isAllowedPushSubscription(subscription)) {
+    throw new Error('push_endpoint_rejected')
+  }
   const jwt = await createVapidJwt({
     audience: `${endpoint.protocol}//${endpoint.host}`,
     subject: vapid.subject,
@@ -91,8 +134,9 @@ export async function sendWebPush(subscription, payload, vapid) {
     privateKey: vapid.privateKey,
   })
   const body = await encryptPayload(subscription, payload)
-  const response = await fetch(subscription.endpoint, {
+  const response = await fetch(endpoint.href, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       authorization: `vapid t=${jwt}, k=${vapid.publicKey}`,
       'content-encoding': 'aes128gcm',

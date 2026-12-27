@@ -113,4 +113,50 @@ describe('relay HTTP room auth and limits', () => {
     const foreign = await fetch(`http://127.0.0.1:${port}/health`, { headers: { origin: 'https://evil.example' } })
     expect(foreign.headers.get('access-control-allow-origin')).toBe(origin)
   })
+
+  it('rejects a push subscription whose endpoint is not a known push service', async () => {
+    const created = await fetch(`http://127.0.0.1:${port}/v1/rooms`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ roomId: 'room_http_d', token: 'token_delta_0004' }),
+    })
+    expect(created.status).toBe(200)
+
+    const rejected = await fetch(`http://127.0.0.1:${port}/v1/subscribe`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin,
+        authorization: 'Bearer token_delta_0004',
+        'x-room-id': 'room_http_d',
+      },
+      body: JSON.stringify({
+        device: { deviceId: 'desk', platform: 'macos', shell: 'web', name: 'Mac' },
+        subscription: {
+          endpoint: 'https://127.0.0.1/internal',
+          keys: { p256dh: 'abc', auth: 'def' },
+        },
+      }),
+    })
+    expect(rejected.status).toBe(400)
+    expect(await rejected.json()).toEqual({ error: 'invalid_subscription' })
+
+    const accepted = await fetch(`http://127.0.0.1:${port}/v1/subscribe`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin,
+        authorization: 'Bearer token_delta_0004',
+        'x-room-id': 'room_http_d',
+      },
+      body: JSON.stringify({
+        device: { deviceId: 'desk', platform: 'macos', shell: 'web', name: 'Mac' },
+        subscription: {
+          endpoint: 'https://fcm.googleapis.com/fcm/send/example-token',
+          keys: { p256dh: 'abc', auth: 'def' },
+        },
+      }),
+    })
+    expect(accepted.status).toBe(200)
+  })
 })

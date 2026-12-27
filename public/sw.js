@@ -82,17 +82,20 @@ function showBreakNotification(alert) {
     timers.delete(tag)
   }
   if (!claimNotificationSlot(tag)) return Promise.resolve()
+  const returning = alert.cue === 'return' || String(tag).startsWith('farfield-return-')
   return self.registration.showNotification(alert.title || 'Farfield', {
     body: alert.body || 'Look about 20 feet away for 20 seconds.',
     tag,
     renotify: false,
-    requireInteraction: true,
+    requireInteraction: !returning,
     data: alert,
-    actions: [
-      { action: 'snooze', title: 'Snooze 2m' },
-      { action: 'complete', title: 'Complete' },
-      { action: 'open', title: 'Open' },
-    ],
+    actions: returning
+      ? [{ action: 'open', title: 'Open' }]
+      : [
+          { action: 'snooze', title: 'Snooze 2m' },
+          { action: 'complete', title: 'Complete' },
+          { action: 'open', title: 'Open' },
+        ],
   })
 }
 

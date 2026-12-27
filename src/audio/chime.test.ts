@@ -1,0 +1,161 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+  chimeMotif,
+  installAudioUnlock,
+  playChime,
+  resetAudioForTests,
+  unlockAudio,
+} from './chime.ts'
+import type { ChimeTone } from '../core/types.ts'
+
+class FakeAudioContext {
+  state: AudioContextState = 'suspended'
+  currentTime = 0
+  sampleRate = 22050
+  destination = { id: 'destination' }
+  oscillators: { frequency: { value: number }; type: string; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }[] = []
+  gains: { gain: { setValueAtTime: ReturnType<typeof vi.fn>; exponentialRampToValueAtTime: ReturnType<typeof vi.fn> } }[] = []
+  buffersStarted = 0
+  resume = vi.fn(async () => {
+    this.state = 'running'
+  })
+
+  createOscillator() {
+    const osc = {
+      frequency: { value: 0 },
+      type: 'sine',
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    }
+    this.oscillators.push(osc)
+    return osc
+  }
+
+  createGain() {
+    const gain = {
+      gain: {
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+    }
+    this.gains.push(gain)
+    return gain
+  }
+
+  createBuffer() {
+    return { duration: 0 }
+  }
+
+  createBufferSource() {
+    return {
+      buffer: null as unknown,
+      connect: vi.fn(),
+      start: vi.fn(() => {
+        this.buffersStarted += 1
+      }),
+    }
+  }
+}
+
+function installFakeAudio(): FakeAudioContext {
+  const fake = new FakeAudioContext()
+  resetAudioForTests()
+  vi.stubGlobal(
+    'AudioContext',
+    vi.fn(function AudioContextMock() {
+      return fake
+    }),
+  )
+  return fake
+}
+
+afterEach(() => {
+  resetAudioForTests()
+  vi.unstubAllGlobals()
+})
+
+describe('chime motifs', () => {
+  it('keeps every tone audible without clipping and distinguishes break start from break end', () => {
+    const tones: ChimeTone[] = ['soft', 'bell', 'wood']
+    for (const tone of tones) {
+      const start = chimeMotif(tone, 'break-start')
+      const end = chimeMotif(tone, 'break-end')
+      expect(start.peakGain).toBeGreaterThanOrEqual(0.16)
+      expect(end.peakGain).toBeGreaterThanOrEqual(0.16)
+      expect(start.peakGain).toBeLessThanOrEqual(0.35)
+      expect(end.peakGain).toBeLessThanOrEqual(0.35)
+      expect(start.notes.map((note) => note.freq)).not.toEqual(end.notes.map((note) => note.freq))
+      expect(start.notes[0]!.freq).toBeGreaterThan(start.notes[1]!.freq)
+      expect(end.notes[0]!.freq).toBeLessThan(end.notes[1]!.freq)
+      expect(start.notes.every((note) => note.attack >= 0.03)).toBe(true)
+    }
+  })
+})
+
+describe('Web Audio playback and unlock', () => {
+  it('resumes a suspended context and plays the iOS silent unlock buffer', async () => {
+    const fake = installFakeAudio()
+    await unlockAudio()
+    expect(fake.resume).toHaveBeenCalled()
+    expect(fake.state).toBe('running')
+    expect(fake.buffersStarted).toBe(1)
+  })
+
+  it('keeps unlock available after an interrupted context rejects resume', async () => {
+    const fake = installFakeAudio()
+    fake.state = 'interrupted' as AudioContextState
+    fake.resume = vi.fn(async () => {
+      throw new Error('resume blocked')
+    })
+    await expect(unlockAudio()).resolves.toBeUndefined()
+    expect(fake.buffersStarted).toBe(0)
+    expect(fake.state).toBe('interrupted')
+
+    fake.resume = vi.fn(async () => {
+      fake.state = 'running'
+    })
+    const stop = installAudioUnlock()
+    window.dispatchEvent(new Event('pointerdown'))
+    await unlockAudio()
+    expect(fake.resume).toHaveBeenCalled()
+    expect(fake.state).toBe('running')
+    expect(fake.buffersStarted).toBe(1)
+    stop()
+  })
+
+  it('unlocks on the first pointer or key gesture', async () => {
+    const fake = installFakeAudio()
+    const stop = installAudioUnlock()
+    window.dispatchEvent(new Event('pointerdown'))
+    await Promise.resolve()
+    await unlockAudio()
+    expect(fake.resume).toHaveBeenCalled()
+    expect(fake.buffersStarted).toBe(1)
+    stop()
+  })
+
+  it('plays distinct start and end cues for chime, bell, and wood', async () => {
+    const fake = installFakeAudio()
+    await playChime('soft', 'break-start')
+    const startFreqs = fake.oscillators.map((osc) => osc.frequency.value)
+    fake.oscillators.length = 0
+    await playChime('soft', 'break-end')
+    const endFreqs = fake.oscillators.map((osc) => osc.frequency.value)
+    expect(startFreqs).toEqual(chimeMotif('soft', 'break-start').notes.map((note) => note.freq))
+    expect(endFreqs).toEqual(chimeMotif('soft', 'break-end').notes.map((note) => note.freq))
+    expect(startFreqs).not.toEqual(endFreqs)
+
+    for (const tone of ['bell', 'wood'] as const) {
+      fake.oscillators.length = 0
+      await playChime(tone, 'break-start')
+      expect(fake.oscillators.map((osc) => osc.frequency.value)).toEqual(
+        chimeMotif(tone, 'break-start').notes.map((note) => note.freq),
+      )
+    }
+
+    const peak = fake.gains[0]?.gain.exponentialRampToValueAtTime.mock.calls[0]?.[0]
+    expect(peak).toBeGreaterThanOrEqual(0.16)
+  })
+})
