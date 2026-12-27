@@ -40,5 +40,57 @@ export function resolvePairingJoin(input: string, savedRelayUrl: string): Pairin
       error: 'Save a Relay URL, or paste a full pairing link that includes relay=, before joining with room:token.',
     }
   }
+  if (!relayOrigin(relay)) {
+    return { ok: false, error: 'The relay address must be an http or https URL.' }
+  }
   return { ok: true, roomId: parsed.roomId, token: parsed.token, relay }
+}
+
+export function relayOrigin(relay: string): string | null {
+  try {
+    const url = new URL(relay)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
+export type PendingPairing =
+  | { status: 'confirm'; roomId: string; token: string; relay: string; origin: string }
+  | { status: 'invalid'; error: string }
+
+export function pendingPairingFromSearch(search: string, savedRelayUrl: string): PendingPairing | null {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+  const roomId = params.get('pair')
+  const token = params.get('token')
+  if (!roomId && !token && !params.get('relay')) return null
+  if (!roomId || !token) {
+    return { status: 'invalid', error: 'This pairing link is missing a room or token.' }
+  }
+  const resolved = resolvePairingJoin(
+    `https://farfield.invalid/?pair=${encodeURIComponent(roomId)}&token=${encodeURIComponent(token)}${
+      params.get('relay') ? `&relay=${encodeURIComponent(params.get('relay') ?? '')}` : ''
+    }`,
+    savedRelayUrl,
+  )
+  if (!resolved.ok) return { status: 'invalid', error: resolved.error }
+  const origin = relayOrigin(resolved.relay)
+  if (!origin) return { status: 'invalid', error: 'The relay address must be an http or https URL.' }
+  return {
+    status: 'confirm',
+    roomId: resolved.roomId,
+    token: resolved.token,
+    relay: resolved.relay,
+    origin,
+  }
+}
+
+export function clearPairingSearch(search: string): string {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search)
+  params.delete('pair')
+  params.delete('token')
+  params.delete('relay')
+  const next = params.toString()
+  return next ? `?${next}` : ''
 }

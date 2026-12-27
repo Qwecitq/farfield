@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { scheduledHorizon, shouldClearScheduledAlerts } from './horizonDispatch.ts'
 import { LEASE_HELD_NOTE, statusNoteForLeaseRole } from './leaseNote.ts'
-import { resolvePairingJoin } from './pairing.ts'
+import { clearPairingSearch, pendingPairingFromSearch, resolvePairingJoin } from './pairing.ts'
 import { BUILTIN_PROFILES } from './profiles.ts'
 import {
   createIdleSession,
@@ -85,5 +85,49 @@ describe('pairing join validation', () => {
     )
     expect(linked.ok).toBe(true)
     if (linked.ok) expect(linked.relay).toBe('https://relay.example')
+  })
+
+  it('holds a pairing link for confirmation and shows the relay origin', () => {
+    const pending = pendingPairingFromSearch(
+      '?pair=room_abc&token=token_xyz&relay=https://relay.example/push',
+      '',
+    )
+    expect(pending).toEqual({
+      status: 'confirm',
+      roomId: 'room_abc',
+      token: 'token_xyz',
+      relay: 'https://relay.example/push',
+      origin: 'https://relay.example',
+    })
+    expect(pendingPairingFromSearch('?debug=1', '')).toBeNull()
+    expect(clearPairingSearch('?pair=room_abc&token=token_xyz&relay=https://relay.example&debug=1')).toBe('?debug=1')
+  })
+
+  it('does not offer confirmation for a non-http relay address', () => {
+    const pending = pendingPairingFromSearch(
+      '?pair=room_abc&token=token_xyz&relay=javascript:alert(1)',
+      '',
+    )
+    expect(pending?.status).toBe('invalid')
+  })
+
+  it('asks for confirmation using the saved relay when the pairing link omits relay=', () => {
+    const pending = pendingPairingFromSearch('?pair=room_abc&token=token_xyz', 'https://saved.example/relay')
+    expect(pending).toEqual({
+      status: 'confirm',
+      roomId: 'room_abc',
+      token: 'token_xyz',
+      relay: 'https://saved.example/relay',
+      origin: 'https://saved.example',
+    })
+  })
+
+  it('rejects an incomplete pairing link without connecting', () => {
+    expect(pendingPairingFromSearch('?pair=room_abc', '')).toEqual({
+      status: 'invalid',
+      error: 'This pairing link is missing a room or token.',
+    })
+    expect(pendingPairingFromSearch('?pair=room_abc&token=token_xyz', '')?.status).toBe('invalid')
+    expect(clearPairingSearch('?pair=room_abc&token=token_xyz&relay=https://relay.example')).toBe('')
   })
 })

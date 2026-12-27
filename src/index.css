@@ -1,5 +1,37 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Newsreader";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/newsreader-500.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/source-sans-3-400.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/source-sans-3-500.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Source Sans 3";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/source-sans-3-600.ttf") format("truetype");
+}
+
 :root,
 html[data-theme='light'] {
   --bg: #f4f1ea;
@@ -426,6 +458,30 @@ html[data-theme='dark'] .btn.primary {
 .break-card {
   width: min(420px, 100%);
   text-align: center;
+}
+
+.pairing-card {
+  text-align: left;
+}
+
+.pairing-label {
+  margin: 0.9rem 0 0.15rem;
+  color: var(--muted);
+  font-size: 0.82rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.pairing-origin {
+  margin: 0;
+  font-family: Newsreader, "Iowan Old Style", Palatino, Georgia, serif;
+  font-size: 1.35rem;
+  overflow-wrap: anywhere;
+}
+
+.pairing-url {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .break-card h2 {

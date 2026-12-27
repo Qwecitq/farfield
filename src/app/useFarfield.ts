@@ -5,6 +5,7 @@ import { decideAlert } from '../core/dnd.ts'
 import { formatCountdown } from '../core/format.ts'
 import { scheduledHorizon, shouldClearScheduledAlerts } from '../core/horizonDispatch.ts'
 import { statusNoteForLeaseRole } from '../core/leaseNote.ts'
+import { clearPairingSearch, pendingPairingFromSearch, type PendingPairing } from '../core/pairing.ts'
 import { applyIdleAwareness, applySleepWake } from '../core/idle.ts'
 import {
   allProfiles,
@@ -64,6 +65,12 @@ import {
 } from '../platform/relaySync.ts'
 import { releaseDeferredBreak } from '../core/session.ts'
 
+function clearPairingLocation(): void {
+  if (typeof window === 'undefined') return
+  const next = `${window.location.pathname}${clearPairingSearch(window.location.search)}${window.location.hash}`
+  window.history.replaceState({}, '', next)
+}
+
 function randomToken(length: number): string {
   const bytes = new Uint8Array(length)
   crypto.getRandomValues(bytes)
@@ -102,6 +109,7 @@ export function useFarfield() {
   const [installHint, setInstallHint] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [debugMode, setDebugMode] = useState(false)
+  const [pendingPairing, setPendingPairing] = useState<PendingPairing | null>(null)
   const [pipSupported, setPipSupported] = useState(false)
 
   const relayAuth = {
@@ -244,16 +252,7 @@ export function useFarfield() {
     const action = params.get('action')
     if (action === 'snooze') setSession((current) => snoozeBreak(current, Date.now(), 2))
     if (action === 'complete') setSession((current) => completeBreak(current, Date.now()))
-    const pairRoom = params.get('pair')
-    const pairToken = params.get('token')
-    const pairRelay = params.get('relay')
-    if (pairRoom && pairToken) {
-      updateSettings({
-        roomId: pairRoom,
-        roomToken: pairToken,
-        relayUrl: pairRelay || settingsRef.current.relayUrl,
-      })
-    }
+    setPendingPairing(pendingPairingFromSearch(window.location.search, settingsRef.current.relayUrl))
     const standalone = window.matchMedia('(display-mode: standalone)').matches
     const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
     setInstallHint(ios && !standalone)
@@ -635,6 +634,7 @@ export function useFarfield() {
     presenting,
     setPresenting,
     debugMode,
+    pendingPairing,
     pipSupported,
     analytics,
     start,
@@ -680,6 +680,28 @@ export function useFarfield() {
       const nextRelay = relayUrl || store.settings.relayUrl
       updateSettings({ roomId, roomToken, relayUrl: nextRelay })
       if (nextRelay) await registerRoom({ relayUrl: nextRelay, roomId, roomToken })
+    },
+    confirmPendingPairing: async () => {
+      if (!pendingPairing || pendingPairing.status !== 'confirm') return
+      const nextRelay = pendingPairing.relay
+      updateSettings({
+        roomId: pendingPairing.roomId,
+        roomToken: pendingPairing.token,
+        relayUrl: nextRelay,
+      })
+      setPendingPairing(null)
+      clearPairingLocation()
+      if (nextRelay) {
+        await registerRoom({
+          relayUrl: nextRelay,
+          roomId: pendingPairing.roomId,
+          roomToken: pendingPairing.token,
+        })
+      }
+    },
+    cancelPendingPairing: () => {
+      setPendingPairing(null)
+      clearPairingLocation()
     },
   }
 }

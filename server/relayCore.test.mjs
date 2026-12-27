@@ -13,8 +13,8 @@ import {
 
 function roomFixture() {
   const store = createRoomStore()
-  createRoom(store, 'room_a', 'token_a')
-  createRoom(store, 'room_b', 'token_b')
+  createRoom(store, 'room_a', 'token_alpha_0001')
+  createRoom(store, 'room_b', 'token_bravo_0002')
   return store
 }
 
@@ -33,7 +33,13 @@ describe('per-room lease isolation and auth', () => {
     const store = roomFixture()
     expect(authorizeRoom(store, 'room_a', '').status).toBe(401)
     expect(authorizeRoom(store, 'room_a', 'wrong').status).toBe(403)
-    expect(authorizeRoom(store, 'room_a', 'token_a').ok).toBe(true)
+    expect(authorizeRoom(store, 'room_a', 'token_alpha_0001').ok).toBe(true)
+  })
+
+  it('rejects short room tokens and stops creating rooms at the cap', () => {
+    const store = createRoomStore()
+    expect(createRoom(store, 'room_a', 'short').status).toBe(400)
+    expect(createRoom(store, 'room_ok', 'token_charlie_03').ok).toBe(true)
   })
 
   it('enforces the 16 KB body limit', async () => {

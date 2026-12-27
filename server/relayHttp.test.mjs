@@ -51,14 +51,21 @@ describe('relay HTTP room auth and limits', () => {
     const created = await fetch(`http://127.0.0.1:${port}/v1/rooms`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin },
-      body: JSON.stringify({ roomId: 'room_http_a', token: 'token_a' }),
+      body: JSON.stringify({ roomId: 'room_http_a', token: 'token_alpha_0001' }),
     })
     expect(created.status).toBe(200)
+
+    const weak = await fetch(`http://127.0.0.1:${port}/v1/rooms`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ roomId: 'room_http_c', token: 'short' }),
+    })
+    expect(weak.status).toBe(400)
 
     const other = await fetch(`http://127.0.0.1:${port}/v1/rooms`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin },
-      body: JSON.stringify({ roomId: 'room_http_b', token: 'token_b' }),
+      body: JSON.stringify({ roomId: 'room_http_b', token: 'token_bravo_0002' }),
     })
     expect(other.status).toBe(200)
 
@@ -75,7 +82,7 @@ describe('relay HTTP room auth and limits', () => {
       headers: {
         'content-type': 'application/json',
         origin,
-        authorization: 'Bearer token_a',
+        authorization: 'Bearer token_alpha_0001',
         'x-room-id': 'room_http_a',
       },
       body: JSON.stringify({
@@ -86,7 +93,7 @@ describe('relay HTTP room auth and limits', () => {
     expect(leaseWrite.status).toBe(200)
 
     const isolated = await fetch(`http://127.0.0.1:${port}/v1/lease?roomId=room_http_b`, {
-      headers: { origin, authorization: 'Bearer token_b', 'x-room-id': 'room_http_b' },
+      headers: { origin, authorization: 'Bearer token_bravo_0002', 'x-room-id': 'room_http_b' },
     })
     const isolatedBody = await isolated.json()
     expect(isolatedBody.lease).toBeNull()

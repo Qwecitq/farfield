@@ -40,11 +40,12 @@ const TOTALS: Array<[keyof Summary['totals'], string]> = [
 export default function StatsView() {
   const [summary, setSummary] = useState<Summary | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [tokenDraft, setTokenDraft] = useState('')
+  const [token, setToken] = useState(() => sessionStorage.getItem('farfield.stats.token') ?? '')
 
   useEffect(() => {
     document.title = 'Farfield · Stats'
     let cancelled = false
-    const token = new URLSearchParams(window.location.search).get('token')
     void fetch('/api/metrics/summary', {
       cache: 'no-store',
       headers: token ? { authorization: `Bearer ${token}` } : undefined,
@@ -68,7 +69,7 @@ export default function StatsView() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [token])
 
   return (
     <div className="app-shell">
@@ -84,6 +85,30 @@ export default function StatsView() {
           No names, emails, or cookies are stored.
         </p>
         {error && <p className="stats-error">{error}</p>}
+        {error === 'Usage stats require a matching token.' && (
+          <form
+            className="stack"
+            onSubmit={(event) => {
+              event.preventDefault()
+              const next = tokenDraft.trim()
+              sessionStorage.setItem('farfield.stats.token', next)
+              setError(null)
+              setSummary(null)
+              setToken(next)
+            }}
+          >
+            <label className="field">
+              <span>Stats token</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={tokenDraft}
+                onChange={(event) => setTokenDraft(event.target.value)}
+              />
+            </label>
+            <button className="btn" type="submit">Open stats</button>
+          </form>
+        )}
         {!summary && !error && <p className="muted">Loading counts…</p>}
         {summary && (
           <>

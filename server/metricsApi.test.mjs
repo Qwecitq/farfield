@@ -235,8 +235,7 @@ describe('metrics API', () => {
 
     const lockedBase = await listen(store, createRateLimiter(), { statsToken: 'stats-secret' })
     expect((await fetch(`${lockedBase}/api/metrics/summary`)).status).toBe(401)
-    expect((await fetch(`${lockedBase}/api/metrics/summary?token=wrong-token`)).status).toBe(401)
-    expect((await fetch(`${lockedBase}/api/metrics/summary?token=stats-secret`)).status).toBe(200)
+    expect((await fetch(`${lockedBase}/api/metrics/summary?token=stats-secret`)).status).toBe(401)
     expect(
       (
         await fetch(`${lockedBase}/api/metrics/summary`, {

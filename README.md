@@ -20,7 +20,7 @@ Research presets cover classic 20-20-20, deep reading, coding, manuscript writin
 - Presenting mode, which holds a due break until the talk is over
 - Document Picture-in-Picture mini-timer on supporting desktop browsers
 - Installable PWA, service worker, and optional per-room Web Push relay
-- Cross-device pairing with a QR code
+- Cross-device pairing with a QR code, with a confirmation step that shows the relay address before connecting
 
 ## Install
 
@@ -56,7 +56,7 @@ The usage stats view is available at either address:
 - `/stats`
 - `/?stats=1`
 
-On the live app that is [https://farfield.apps.grok.bot/stats](https://farfield.apps.grok.bot/stats) or [https://farfield.apps.grok.bot/?stats=1](https://farfield.apps.grok.bot/?stats=1). The Focus screen does not link to this view. The page shows aggregate counts and does not require a separate login. Set `STATS_TOKEN` to require a matching `Authorization: Bearer` token or `?token=` value before the summary API responds. When `STATS_TOKEN` is unset, `/stats` stays open to anyone who can open the app.
+On the live app that is [https://farfield.apps.grok.bot/stats](https://farfield.apps.grok.bot/stats) or [https://farfield.apps.grok.bot/?stats=1](https://farfield.apps.grok.bot/?stats=1). The Focus screen does not link to this view. The page shows aggregate counts and does not require a separate login. Set `STATS_TOKEN` to require a matching `Authorization: Bearer` token before the summary API responds. When `STATS_TOKEN` is unset, `/stats` stays open to anyone who can open the app.
 
 ### What each number counts
 

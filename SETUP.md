@@ -25,7 +25,7 @@ npm start
 
 `npm start` serves the production build and the metrics API on port 4173. `vite preview` does not run that API. Usage stats are at `/stats` or `/?stats=1`.
 
-In the Background tab, set the relay URL to `http://127.0.0.1:8787`, save it, and check the connection. Then create a pairing code.
+In the Background tab, set the relay URL to `http://127.0.0.1:8787`, save it, and check the connection. Then create a pairing code. Opening that pairing link on another device shows the relay origin and URL, and Farfield connects only after you choose Confirm.
 
 ## VAPID keys
 

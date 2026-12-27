@@ -709,6 +709,46 @@ export default function App() {
         {app.view === 'platform' && <PlatformView app={app} />}
       </main>
       {app.view === 'focus' && <BreakSurface app={app} />}
+      {app.pendingPairing && <PairingConfirm app={app} />}
+    </div>
+  )
+}
+
+function PairingConfirm({ app }: { app: ReturnType<typeof useFarfield> }) {
+  const pending = app.pendingPairing
+  if (!pending) return null
+  return (
+    <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="pairing-confirm-title">
+      <div className="break-card pairing-card">
+        {pending.status === 'confirm' ? (
+          <>
+            <h2 id="pairing-confirm-title">Confirm relay connection</h2>
+            <p>Farfield will connect this device to the relay below. Check the address before continuing.</p>
+            <p className="pairing-label">Origin</p>
+            <p className="pairing-origin">{pending.origin}</p>
+            <p className="pairing-label">Relay URL</p>
+            <p className="pairing-url">{pending.relay}</p>
+            <div className="controls">
+              <button className="btn primary" onClick={() => void app.confirmPendingPairing()}>
+                Confirm
+              </button>
+              <button className="btn" onClick={() => app.cancelPendingPairing()}>
+                Cancel
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <h2 id="pairing-confirm-title">Pairing link not used</h2>
+            <p>{pending.error}</p>
+            <div className="controls">
+              <button className="btn" onClick={() => app.cancelPendingPairing()}>
+                Cancel
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   )
 }

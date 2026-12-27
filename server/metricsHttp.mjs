@@ -41,8 +41,7 @@ export function statsTokenAllowed(req, url, expected) {
   if (!expected) return true
   const header = req.headers.authorization
   const bearer = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7) : ''
-  const query = url.searchParams.get('token') ?? ''
-  return tokenMatches(bearer, expected) || tokenMatches(query, expected)
+  return tokenMatches(bearer, expected)
 }
 
 function tokenMatches(given, expected) {

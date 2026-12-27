@@ -40,6 +40,7 @@ async function loadVapid() {
 
 const vapid = await loadVapid()
 const rooms = createRoomStore()
+const roomCreates = []
 
 function send(res, status, body, origin) {
   res.writeHead(status, {
@@ -140,6 +141,10 @@ const server = createServer(async (req, res) => {
     const body = req.method === 'POST' ? await readNodeBody(req) : {}
 
     if (req.method === 'POST' && url.pathname === '/v1/rooms') {
+      const now = Date.now()
+      while (roomCreates.length && now - roomCreates[0] > 60_000) roomCreates.shift()
+      if (roomCreates.length >= 30) return send(res, 429, { error: 'rate_limited' }, origin)
+      roomCreates.push(now)
       const created = createRoom(rooms, body.roomId, body.token)
       if (!created.ok) return send(res, created.status, { error: created.error }, origin)
       return send(res, 200, { ok: true, roomId: body.roomId, created: created.created }, origin)

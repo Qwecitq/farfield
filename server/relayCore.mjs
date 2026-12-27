@@ -105,13 +105,21 @@ export function applyHorizon(room, device, alerts, now = Date.now()) {
   return { accepted: true, scheduled: room.horizon.length }
 }
 
+const ROOM_ID_RE = /^[A-Za-z0-9_-]{6,64}$/
+const ROOM_TOKEN_RE = /^[A-Za-z0-9_-]{16,128}$/
+export const MAX_ROOMS = 500
+
 export function createRoom(store, roomId, token) {
   if (!roomId || !token) return { ok: false, status: 400, error: 'missing_room' }
+  if (!ROOM_ID_RE.test(roomId) || !ROOM_TOKEN_RE.test(token)) {
+    return { ok: false, status: 400, error: 'invalid_room' }
+  }
   if (store.has(roomId)) {
     const room = store.get(roomId)
     if (room.token !== token) return { ok: false, status: 403, error: 'invalid_room_token' }
     return { ok: true, room, created: false }
   }
+  if (store.size >= MAX_ROOMS) return { ok: false, status: 429, error: 'room_limit' }
   return { ok: true, room: getOrCreateRoom(store, roomId, token), created: true }
 }
 
