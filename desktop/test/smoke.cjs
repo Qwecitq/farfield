@@ -6,9 +6,15 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { APP_URL, trustedRoute, isTopFrame } = require('../src/paths.cjs')
-const { configureSession } = require('../src/local-session.cjs')
-const { ShieldController } = require('../src/shield.cjs')
+// Optionally test the exact packaged ASAR source/bundle using the same
+// pinned Electron runtime, instead of a source checkout. This never launches
+// the real visible app or overlays.
+const archive = process.env.FARFIELD_SMOKE_ASAR
+const sourceRoot = archive ? path.join(path.resolve(archive), 'src') : path.resolve(__dirname, '../src')
+const dist = archive ? path.join(path.resolve(archive), 'dist') : path.resolve(__dirname, '../../dist')
+const { APP_URL, trustedRoute, isTopFrame } = require(path.join(sourceRoot,'paths.cjs'))
+const { configureSession } = require(path.join(sourceRoot,'local-session.cjs'))
+const { ShieldController } = require(path.join(sourceRoot,'shield.cjs'))
 const { performance } = require('node:perf_hooks')
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'farfield-desktop-smoke-'))
 app.setPath('userData',profile)
@@ -18,9 +24,9 @@ let window
 const timeout = setTimeout(() => { console.error('Desktop smoke timed out.'); app.exit(1) }, 30_000)
 app.on('quit', () => { clearTimeout(timeout); try { fs.rmSync(profile,{recursive:true,force:true}) } catch {} })
 app.whenReady().then(async () => {
-  const ses = await configureSession({partition:'persist:smoke',dist:path.resolve(__dirname,'../../dist'),getMainWindow:()=>window})
+  const ses = await configureSession({partition:'persist:smoke',dist,getMainWindow:()=>window})
   window = new BrowserWindow({show:false,webPreferences:{
-    session:ses,preload:path.join(__dirname,'../src/preload.cjs'),
+    session:ses,preload:path.join(sourceRoot,'preload.cjs'),
     sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,
   }})
   // Use the production controller and sender checks, but inert start/stop
@@ -48,7 +54,7 @@ app.whenReady().then(async () => {
     return {rendered:app.childNodes.length>0,bridge:typeof bridge?.setBreakShield==='function',
       inactive,accepted,retired,replayRejected,node:typeof window.require,relay}
   })()`)
-  console.log(JSON.stringify({rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  console.log(JSON.stringify({packaged:Boolean(archive),rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
   if(!result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || !result.relay?.ok) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})
