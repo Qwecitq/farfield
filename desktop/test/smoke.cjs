@@ -8,6 +8,8 @@ const os = require('node:os')
 const path = require('node:path')
 const { APP_URL, trustedRoute, isTopFrame } = require('../src/paths.cjs')
 const { configureSession } = require('../src/local-session.cjs')
+const { ShieldController } = require('../src/shield.cjs')
+const { performance } = require('node:perf_hooks')
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'farfield-desktop-smoke-'))
 app.setPath('userData',profile)
 app.disableHardwareAcceleration()
@@ -21,8 +23,12 @@ app.whenReady().then(async () => {
     session:ses,preload:path.join(__dirname,'../src/preload.cjs'),
     sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,
   }})
-  // The smoke handler does not create overlays and accepts only inactive.
-  ipcMain.handle('farfield:break-shield',(event,request)=>isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && request.active===false)
+  // Use the production controller and sender checks, but inert start/stop
+  // callbacks: this exercises real IPC without ever creating OS overlays.
+  let armed=0, released=0
+  const shield = new ShieldController({now:()=>performance.now(),start:()=>armed++,stop:()=>released++,override:()=>{}})
+  ipcMain.handle('farfield:break-shield',(event,request)=>
+    isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && shield.apply(request))
   await window.loadURL(APP_URL)
   const result=await window.webContents.executeJavaScript(`(async ()=>{
     const app = document.getElementById('root')
@@ -33,10 +39,16 @@ app.whenReady().then(async () => {
       const response=await fetch('https://farfield-relay.qwecitq.workers.dev/health',{signal:AbortSignal.timeout(8000)})
       relay={status:response.status,ok:response.ok,body:await response.json()}
     } catch(e) { relay={error:e.name} }
-    return {rendered:app.childNodes.length>0,bridge:typeof window.farfieldDesktop?.setBreakShield==='function',
-      inactive:await window.farfieldDesktop?.setBreakShield({active:false}),node:typeof window.require,relay}
+    const bridge = window.farfieldDesktop
+    const inactive = await bridge?.setBreakShield({active:false})
+    const active = {active:true,breakId:'isolated-smoke-test',generation:1000,durationMs:20000,phase:'lookAway'}
+    const accepted = await bridge?.setBreakShield(active)
+    const retired = await bridge?.setBreakShield({active:false,breakId:active.breakId,generation:active.generation})
+    const replayRejected = (await bridge?.setBreakShield(active)) === false
+    return {rendered:app.childNodes.length>0,bridge:typeof bridge?.setBreakShield==='function',
+      inactive,accepted,retired,replayRejected,node:typeof window.require,relay}
   })()`)
-  console.log(JSON.stringify({rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,node:result.node,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
-  if(!result.rendered || !result.bridge || !result.inactive || result.node!=='undefined' || !result.relay?.ok) throw Error('smoke assertions failed')
+  console.log(JSON.stringify({rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  if(!result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || !result.relay?.ok) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})
