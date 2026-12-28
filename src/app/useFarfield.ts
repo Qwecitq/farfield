@@ -110,6 +110,7 @@ interface RoomConnection {
   offsetMs: number
   pending: boolean
   requestEpoch: number
+  expectsTimer: boolean
 }
 const timerStatusText: Record<RoomSyncStatus, string> = {
   unpaired: '',
@@ -157,6 +158,9 @@ export function useFarfield() {
   const [pendingNotificationAction, setPendingNotificationAction] = useState<NotificationAction | null>(null)
   const roomConnection = useRef<RoomConnection | null>(null)
   const pairedRef = useRef(false)
+  const pairingAttempt = useRef<AbortController | null>(null)
+  const retryRoom = useRef<{relayUrl:string;roomId:string;roomToken:string}|null>(null)
+  useEffect(() => () => pairingAttempt.current?.abort(), [])
 
   const configuredRelay = (store.settings.relayUrl.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
   const boundRelay = (store.settings.roomRelayUrl || configuredRelay).replace(/\/$/, '')
@@ -205,6 +209,10 @@ export function useFarfield() {
   }, [])
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    if ('relayUrl' in patch || 'roomId' in patch || 'roomToken' in patch || 'roomRelayUrl' in patch) {
+      pairingAttempt.current?.abort()
+      retryRoom.current = null
+    }
     setStore((current) => {
       const previous = current.settings
       const legacyBoundRelay = previous.roomId && previous.roomToken && !previous.roomRelayUrl
@@ -231,6 +239,7 @@ export function useFarfield() {
 
   const acceptTimer = useCallback((connection: RoomConnection, observation: TimerObservation) => {
     if (roomConnection.current !== connection || !connectionMatches(connection)) return
+    connection.expectsTimer = true
     const incoming = observation.envelope.timer
     const revision = incoming?.revision ?? 0
     if (connection.revision !== null && revision < connection.revision) return
@@ -249,14 +258,15 @@ export function useFarfield() {
   const handleTimerResult = useCallback((connection: RoomConnection, result: TimerResult) => {
     if (roomConnection.current !== connection || !connectionMatches(connection)) return
     if (result.status === 'ok' || result.status === 'conflict') {
+      if (settingsRef.current.roomTimerProtocol !== 1) updateSettings({roomTimerProtocol:1})
       acceptTimer(connection, result.observation)
       if (result.status === 'conflict') setRoomActionNotice('Another device changed the timer first. Its latest state is shown; retry your action if needed.')
-    } else if (result.status === 'unsupported' && connection.revision === null) {
+    } else if (result.status === 'unsupported' && connection.revision === null && !connection.expectsTimer) {
       updateRoomStatus(connection, 'unsupported')
     } else {
       updateRoomStatus(connection, 'offline', result.status === 'rejected' ? 'Room timer request rejected. Reconnect or check the pairing code.' : timerStatusText.offline)
     }
-  }, [acceptTimer, updateRoomStatus, connectionMatches])
+  }, [acceptTimer, updateRoomStatus, connectionMatches, updateSettings])
 
   useEffect(() => {
     if (!store.settings.roomId || !store.settings.roomToken) {
@@ -275,17 +285,26 @@ export function useFarfield() {
       auth,
       client: new RoomTimerClient(auth),
       status: 'connecting', revision: null, offsetMs: 0, pending: false, requestEpoch: 0,
+      expectsTimer: store.settings.roomTimerProtocol === 1 || auth.relayUrl === 'https://farfield-relay.qwecitq.workers.dev',
     }
     roomConnection.current = connection
     updateRoomStatus(connection, 'connecting')
     let stopped = false
+    const initialAbort = new AbortController()
     let reading = false
     let retry: number | undefined
     const poll = async () => {
       if (stopped || reading || connection.pending) return
       reading = true
       const requestEpoch = connection.requestEpoch
-      const result = await connection.client.read()
+      let result = connection.revision === null
+        ? await connection.client.readInitial(initialAbort.signal)
+        : await connection.client.read()
+      if (result.status === 'unsupported' && !connection.expectsTimer && connection.revision === null) {
+        const health = await fetchRelayHealth(auth.relayUrl, initialAbort.signal)
+        connection.expectsTimer = health.timerSync === 1
+        if (!health.ok) result = {status:'unavailable'}
+      }
       reading = false
       if (stopped || connection.pending || requestEpoch !== connection.requestEpoch) return
       handleTimerResult(connection, result)
@@ -307,6 +326,7 @@ export function useFarfield() {
     window.addEventListener('online', online)
     return () => {
       stopped = true
+      initialAbort.abort()
       if (retry !== undefined) window.clearTimeout(retry)
       document.removeEventListener('visibilitychange', wake)
       window.removeEventListener('online', online)
@@ -1024,64 +1044,104 @@ export function useFarfield() {
       return result
     },
     createPairing: async () => {
-      const resolved = await resolveRelayUrl(store.settings.relayUrl, window.location.origin)
-      const sameRelay = !store.settings.roomRelayUrl || store.settings.roomRelayUrl === resolved.relayUrl
-      const roomId = (sameRelay && store.settings.roomId) || `room_${randomToken(8)}`
-      const roomToken = (sameRelay && store.settings.roomToken) || randomToken(24)
-      if (!resolved.relayUrl || !await registerRoom({ relayUrl: resolved.relayUrl, roomId, roomToken })) {
-        setRoomSyncMessage('Could not create the room. Check the relay connection.')
-        return { roomId: '', roomToken: '' }
-      }
-      const client = new RoomTimerClient({ relayUrl: resolved.relayUrl, roomId, roomToken })
-      const read = await client.read()
-      if (read.status === 'ok' && !read.observation.envelope.timer) {
-        const at = Date.now()
-        const local = sessionRef.current
-        const seeded = await client.write(0, reconcileSession(local.deferredBreak && local.phase !== 'paused' ? releaseDeferredBreak(local, at) : local, at), at)
-        if (seeded.status !== 'ok' && seeded.status !== 'conflict') {
-          setRoomSyncMessage('Room created but timer initialization failed. Retry creating the pairing code.')
+      if (pairingAttempt.current) return {roomId:'',roomToken:''}
+      const attempt = new AbortController()
+      pairingAttempt.current = attempt
+      const empty = {roomId:'',roomToken:''}
+      try {
+        const resolved = await resolveRelayUrl(store.settings.relayUrl, window.location.origin, undefined, attempt.signal)
+        if (attempt.signal.aborted) return empty
+        const sameRelay = !store.settings.roomRelayUrl || store.settings.roomRelayUrl === resolved.relayUrl
+        const previousAttempt = retryRoom.current?.relayUrl === resolved.relayUrl ? retryRoom.current : null
+        const roomId = (sameRelay && store.settings.roomId) || previousAttempt?.roomId || `room_${randomToken(8)}`
+        const roomToken = (sameRelay && store.settings.roomToken) || previousAttempt?.roomToken || randomToken(24)
+        retryRoom.current = { relayUrl: resolved.relayUrl, roomId, roomToken }
+        if (!resolved.relayUrl || !await registerRoom({ relayUrl: resolved.relayUrl, roomId, roomToken },attempt.signal)) {
+          if(attempt.signal.aborted) return empty
+          setRoomSyncMessage('Could not create the room. Check the relay connection.')
           return { roomId: '', roomToken: '' }
         }
-      } else if (read.status !== 'ok' && read.status !== 'unsupported') {
-        setRoomSyncMessage('Could not initialize the room timer. Retry when the relay is reachable.')
-        return { roomId: '', roomToken: '' }
-      }
-      updateSettings({ roomId, roomToken, roomRelayUrl: resolved.relayUrl })
-      setActiveRelayUrl(resolved.relayUrl)
-      setRelayBuiltIn(resolved.builtIn)
-      setRelayDefault(resolved.defaultRelay)
-      setRelayOk(resolved.ok)
-      return { roomId, roomToken }
+        if (attempt.signal.aborted) return empty
+        const client = new RoomTimerClient({ relayUrl: resolved.relayUrl, roomId, roomToken })
+        setRoomSyncMessage('Connecting to the shared room timer…')
+        const read = await client.readInitial(attempt.signal)
+        if (attempt.signal.aborted) return empty
+        if (read.status === 'ok' && !read.observation.envelope.timer) {
+          const at = Date.now()
+          const local = sessionRef.current
+          const seeded = await client.write(0, reconcileSession(local.deferredBreak && local.phase !== 'paused' ? releaseDeferredBreak(local, at) : local, at), at, attempt.signal)
+          if (seeded.status !== 'ok' && seeded.status !== 'conflict') {
+            // A response can be lost after the relay accepted revision 1.
+            // Read back before reporting failure, without overwriting any state.
+            const recovered = await client.readInitial(attempt.signal)
+            if (attempt.signal.aborted) return empty
+            if (recovered.status !== 'ok' || !recovered.observation.envelope.timer) {
+              setRoomSyncMessage('Room created, but the shared timer was not initialized. Check the relay connection and retry the pairing code.')
+              return { roomId: '', roomToken: '' }
+            }
+          }
+        } else if (read.status !== 'ok' && (read.status !== 'unsupported' || resolved.timerSync === 1 || !resolved.ok)) {
+          setRoomSyncMessage(read.status === 'unavailable'
+            ? 'Room registered, but the timer connection timed out or failed. Check Background → Relay and retry.'
+            : 'Room registered, but the relay rejected its timer request ('+(client.failureReason || 'timer unavailable')+'). Check Background → Relay and retry.')
+          return { roomId: '', roomToken: '' }
+        }
+        if (attempt.signal.aborted) return empty
+        updateSettings({ roomId, roomToken, roomRelayUrl: resolved.relayUrl, roomTimerProtocol: read.status === 'ok' || resolved.timerSync === 1 ? 1 : undefined })
+        setActiveRelayUrl(resolved.relayUrl)
+        setRelayBuiltIn(resolved.builtIn)
+        setRelayDefault(resolved.defaultRelay)
+        setRelayOk(resolved.ok)
+        return { roomId, roomToken }
+      } finally { if (pairingAttempt.current === attempt) pairingAttempt.current = null }
     },
     joinPairing: async (roomId: string, roomToken: string, relayUrl?: string) => {
-      const nextRelay = relayUrl || activeRelayRef.current || store.settings.relayUrl
-      if (!nextRelay || !await registerRoom({ relayUrl: nextRelay, roomId, roomToken })) {
-        setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
-        return
-      }
-      updateSettings({ roomId, roomToken, roomRelayUrl: nextRelay.replace(/\/$/, ''), relayUrl: persistedRelayUrl(nextRelay) })
-      setActiveRelayUrl(nextRelay.replace(/\/$/, ''))
+      pairingAttempt.current?.abort()
+      const attempt = new AbortController()
+      pairingAttempt.current=attempt
+      retryRoom.current=null
+      try {
+        const nextRelay = relayUrl || activeRelayRef.current || store.settings.relayUrl
+        if (!nextRelay || !await registerRoom({ relayUrl: nextRelay, roomId, roomToken },attempt.signal)) {
+          if(attempt.signal.aborted) return
+          setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
+          return
+        }
+        if(attempt.signal.aborted) return
+        updateSettings({ roomId, roomToken, roomRelayUrl: nextRelay.replace(/\/$/, ''), roomTimerProtocol: undefined, relayUrl: persistedRelayUrl(nextRelay) })
+        setActiveRelayUrl(nextRelay.replace(/\/$/, ''))
+      } finally {if(pairingAttempt.current===attempt) pairingAttempt.current=null}
     },
     confirmPendingPairing: async () => {
+      pairingAttempt.current?.abort()
+      retryRoom.current=null
       if (!pendingPairing || pendingPairing.status !== 'confirm') return
-      const nextRelay = pendingPairing.relay
-      if (!nextRelay || !await registerRoom({
-        relayUrl: nextRelay, roomId: pendingPairing.roomId, roomToken: pendingPairing.token,
-      })) {
-        setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
-        return
-      }
-      updateSettings({
-        roomId: pendingPairing.roomId,
-        roomToken: pendingPairing.token,
-        roomRelayUrl: nextRelay.replace(/\/$/, ''),
-        relayUrl: persistedRelayUrl(nextRelay),
-      })
-      setActiveRelayUrl(nextRelay.replace(/\/$/, ''))
-      setPendingPairing(null)
-      clearPairingLocation()
+      const attempt=new AbortController()
+      pairingAttempt.current=attempt
+      try {
+        const nextRelay = pendingPairing.relay
+        if (!nextRelay || !await registerRoom({
+          relayUrl: nextRelay, roomId: pendingPairing.roomId, roomToken: pendingPairing.token,
+        },attempt.signal)) {
+          if(attempt.signal.aborted) return
+          setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
+          return
+        }
+        if(attempt.signal.aborted) return
+        updateSettings({
+          roomId: pendingPairing.roomId,
+          roomToken: pendingPairing.token,
+          roomRelayUrl: nextRelay.replace(/\/$/, ''),
+          roomTimerProtocol: undefined,
+          relayUrl: persistedRelayUrl(nextRelay),
+        })
+        setActiveRelayUrl(nextRelay.replace(/\/$/, ''))
+        setPendingPairing(null)
+        clearPairingLocation()
+      } finally {if(pairingAttempt.current===attempt) pairingAttempt.current=null}
     },
     cancelPendingPairing: () => {
+      pairingAttempt.current?.abort()
       setPendingPairing(null)
       clearPairingLocation()
     },

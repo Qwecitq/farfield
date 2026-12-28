@@ -173,68 +173,84 @@ export async function resolveRelayUrl(
   savedRelayUrl: string,
   origin = typeof window === 'undefined' ? '' : window.location.origin,
   defaultRelayUrl = configuredDefaultRelayUrl(),
+  signal?: AbortSignal,
 ): Promise<{
   relayUrl: string
   builtIn: boolean
   defaultRelay: boolean
   ok: boolean
   vapidPublicKey: string | null
+  timerSync?: 1
 }> {
   const saved = savedRelayUrl.trim()
   if (saved) {
-    const health = await fetchRelayHealth(saved)
+    const health = await fetchRelayHealth(saved, signal)
     return {
       relayUrl: saved.replace(/\/$/, ''),
       builtIn: false,
       defaultRelay: false,
       ok: health.ok,
       vapidPublicKey: health.vapidPublicKey,
+      ...(health.timerSync === 1 ? {timerSync:1 as const} : {}),
     }
   }
   const preset = defaultRelayUrl.trim().replace(/\/$/, '')
   if (preset) {
-    const health = await fetchRelayHealth(preset)
+    const health = await fetchRelayHealth(preset, signal)
     return {
       relayUrl: preset,
       builtIn: false,
       defaultRelay: true,
       ok: health.ok,
       vapidPublicKey: health.vapidPublicKey,
+      ...(health.timerSync === 1 ? {timerSync:1 as const} : {}),
     }
   }
   const builtIn = builtInRelayUrl(origin)
   if (!builtIn) return { relayUrl: '', builtIn: false, defaultRelay: false, ok: false, vapidPublicKey: null }
-  const health = await fetchRelayHealth(builtIn)
+  const health = await fetchRelayHealth(builtIn, signal)
   if (!health.ok) return { relayUrl: '', builtIn: false, defaultRelay: false, ok: false, vapidPublicKey: null }
-  return { relayUrl: builtIn, builtIn: true, defaultRelay: false, ok: true, vapidPublicKey: health.vapidPublicKey }
+  return { relayUrl: builtIn, builtIn: true, defaultRelay: false, ok: true, vapidPublicKey: health.vapidPublicKey, ...(health.timerSync === 1 ? {timerSync:1 as const} : {}) }
 }
 
-export async function fetchRelayHealth(relayUrl: string): Promise<{
+function boundedRelayRequest(signal?:AbortSignal) {
+  const controller=new AbortController()
+  const cancel=()=>controller.abort()
+  if(signal?.aborted) cancel()
+  signal?.addEventListener('abort',cancel,{once:true})
+  const timeout=setTimeout(cancel,7000)
+  return {signal:controller.signal,finish:()=>{clearTimeout(timeout);signal?.removeEventListener('abort',cancel)}}
+}
+export async function fetchRelayHealth(relayUrl: string, signal?:AbortSignal): Promise<{
   ok: boolean
   vapidPublicKey: string | null
+  timerSync?: 1
 }> {
   if (!relayUrl) return { ok: false, vapidPublicKey: null }
+  const request=boundedRelayRequest(signal)
   try {
-    const response = await fetch(`${relayUrl.replace(/\/$/, '')}/health`, { cache: 'no-store' })
+    const response = await fetch(`${relayUrl.replace(/\/$/, '')}/health`, { cache: 'no-store', signal:request.signal })
     if (!response.ok) return { ok: false, vapidPublicKey: null }
-    const body = (await response.json()) as { vapidPublicKey?: string }
-    return { ok: true, vapidPublicKey: body.vapidPublicKey ?? null }
+    const body = (await response.json()) as { vapidPublicKey?: string; timerSync?: number }
+    return { ok: true, vapidPublicKey: body.vapidPublicKey ?? null, ...(body.timerSync === 1 ? {timerSync:1 as const} : {}) }
   } catch {
     return { ok: false, vapidPublicKey: null }
-  }
+  } finally { request.finish() }
 }
 
-export async function registerRoom(auth: RelayAuth): Promise<boolean> {
+export async function registerRoom(auth: RelayAuth, signal?:AbortSignal): Promise<boolean> {
+  const request=boundedRelayRequest(signal)
   try {
     const response = await fetch(`${auth.relayUrl.replace(/\/$/, '')}/v1/rooms`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ roomId: auth.roomId, token: auth.roomToken }),
+      signal:request.signal,
     })
     return response.ok
   } catch {
     return false
-  }
+  } finally { request.finish() }
 }
 
 export async function subscribeWebPush(

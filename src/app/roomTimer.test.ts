@@ -17,6 +17,9 @@ function terminalRelay() {
   let online = true
   let writes = 0
   let holdClaim: Promise<void> | null = null
+  let initialFailures=0
+  let missingTimerReads=0
+  const registrations:string[]=[]
   const requests: Array<{url:string;token:string|null}> = []
   const env = { ALLOWED_ORIGIN:'http://localhost:3000', ROOMS: {
     idFromName: (name: string) => name,
@@ -37,12 +40,20 @@ function terminalRelay() {
     requests.push({url,token:new Headers(init?.headers).get('authorization')})
     if (url.startsWith('/api/metrics')) return new Response('{}',{ status:202 })
     if (!online) throw new Error('test offline')
+    if (url.endsWith('/v1/rooms') && init?.method==='POST') registrations.push(JSON.parse(String(init.body)).roomId)
+    if (url.endsWith('/v1/timer') && init?.method === 'GET' && missingTimerReads > 0) {
+      missingTimerReads-=1;return new Response(JSON.stringify({error:'not_found'}),{status:404})
+    }
+    if (url.endsWith('/v1/timer') && init?.method === 'GET' && initialFailures > 0) {
+      initialFailures-=1
+      throw new Error('test transient connection failure')
+    }
     if (url.endsWith('/v1/timer') && init?.method === 'POST') writes += 1
     const response = await worker.fetch(new Request(url, init), env)
     if (url.endsWith('/v1/timer-alert') && holdClaim) await holdClaim
     return response
   }
-  return { fetcher, requests, setHoldClaim: (value: Promise<void> | null) => { holdClaim = value }, setOnline: (value: boolean) => { online = value }, get writes() { return writes } }
+  return { fetcher, requests, registrations, failMissingTimerReads:(n:number)=>{missingTimerReads=n}, failInitialReads: (n:number)=>{initialFailures=n}, setHoldClaim: (value: Promise<void> | null) => { holdClaim = value }, setOnline: (value: boolean) => { online = value }, get writes() { return writes } }
 }
 
 afterEach(() => { vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); window.history.replaceState({},'','/') })
@@ -186,6 +197,74 @@ describe('Farfield application hook room synchronization', () => {
    await act(async()=>{release();remote.setHoldClaim(null)})
    expect(playChime).not.toHaveBeenCalled()
   } finally {release();hook.unmount()}
+ })
+
+
+ it('creates a room after transient initial timer reads fail, seeds exactly once, and joins the existing revision',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,relayUrl:auth.relayUrl}})
+  const hook=renderHook(()=>useFarfield())
+  try{
+   remote.failInitialReads(2)
+   await act(async()=>{await hook.result.current.createPairing()})
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'))
+   expect(remote.registrations).toHaveLength(1)
+   expect(remote.writes).toBe(1)
+   const settings=hook.result.current.store.settings
+   expect(settings.roomId).toBe(remote.registrations[0])
+   const independent=new RoomTimerClient({relayUrl:auth.relayUrl,roomId:settings.roomId,roomToken:settings.roomToken},remote.fetcher)
+   const result=await independent.read()
+   expect(result.status).toBe('ok')
+   if(result.status==='ok')expect(result.observation.envelope.timer?.revision).toBe(1)
+  }finally{hook.unmount()}
+ })
+ it('bounds permanent first-read failure, shows an actionable message, then reuses the same registered room on retry',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,relayUrl:auth.relayUrl}})
+  const hook=renderHook(()=>useFarfield())
+  try{
+   remote.failInitialReads(3)
+   await act(async()=>{await hook.result.current.createPairing()})
+   expect(hook.result.current.roomSyncMessage).toMatch(/timer connection timed out/)
+   expect(remote.registrations).toHaveLength(1)
+   expect(remote.requests.filter(r=>r.url.endsWith('/v1/timer')).length).toBe(3)
+   expect(remote.writes).toBe(0)
+   await act(async()=>{await hook.result.current.createPairing()})
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'))
+   expect(remote.registrations).toHaveLength(2)
+   expect(new Set(remote.registrations).size).toBe(1)
+   expect(remote.writes).toBe(1)
+  }finally{hook.unmount()}
+ })
+
+
+ it('known shared-room reload with three transient 404s stays offline, never falls back to local controls',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...auth,roomRelayUrl:auth.relayUrl,roomTimerProtocol:1}})
+  await remote.fetcher(auth.relayUrl+'/v1/rooms',{method:'POST',headers:{'content-type':'application/json','x-room-id':auth.roomId},body:JSON.stringify({roomId:auth.roomId,token:auth.roomToken})})
+  remote.failMissingTimerReads(3)
+  const hook=renderHook(()=>useFarfield())
+  try{
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('offline'),{timeout:4000})
+   expect(hook.result.current.session.phase).toBe('idle')
+   await act(async()=>hook.result.current.toggle())
+   expect(hook.result.current.session.phase).toBe('idle')
+   expect(remote.writes).toBe(0)
+   await act(async()=>window.dispatchEvent(new Event('online')))
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'),{timeout:4000})
+   await act(async()=>hook.result.current.toggle())
+   await waitFor(()=>expect(hook.result.current.session.phase).toBe('focus'))
+   expect(remote.writes).toBe(1)
+  }finally{hook.unmount()}
  })
 
  it('unpaired start/pause/reset stays local and makes no timer writes',async()=>{

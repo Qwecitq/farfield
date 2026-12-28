@@ -116,6 +116,7 @@ export interface AppSettings {
   roomId: string
   roomToken: string
   roomRelayUrl: string
+  roomTimerProtocol?: 1
 }
 
 export interface ScheduledAlert {
