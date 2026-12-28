@@ -2,7 +2,7 @@
 // Integration smoke test: hidden sandboxed window using isolated temporary
 // user data. No overlay, global key capture, writes to the live room relay,
 // Chrome profile, OS permission prompt or actual desktop window.
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, screen } = require('electron')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
@@ -16,12 +16,15 @@ const dist = archive ? path.join(path.resolve(archive), 'dist') : path.resolve(_
 const { APP_URL, trustedRoute, isTopFrame } = require(path.join(sourceRoot,'paths.cjs'))
 const { configureSession } = require(path.join(sourceRoot,'local-session.cjs'))
 const { ShieldController } = require(path.join(sourceRoot,'shield.cjs'))
+const { FloatTimerWindow } = require(path.join(sourceRoot,'float-window.cjs'))
+const { wirePrimaryLifecycle } = require(path.join(sourceRoot,'primary-lifecycle.cjs'))
+const { overlayGeometry, refitOverlayWorkArea } = require(path.join(sourceRoot,'overlay-geometry.cjs'))
 const { performance } = require('node:perf_hooks')
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'farfield-desktop-smoke-'))
 app.setPath('userData',profile)
 app.disableHardwareAcceleration()
 if (process.platform === 'darwin') app.setActivationPolicy('accessory')
-let window
+let window, floating, refitWindow
 const timeout = setTimeout(() => { console.error('Desktop smoke timed out.'); app.exit(1) }, 30_000)
 app.on('quit', () => { clearTimeout(timeout); try { fs.rmSync(profile,{recursive:true,force:true}) } catch {} })
 app.whenReady().then(async () => {
@@ -36,6 +39,17 @@ app.whenReady().then(async () => {
   const shield = new ShieldController({now:()=>performance.now(),start:()=>armed++,stop:()=>released++,override:()=>{}})
   ipcMain.handle('farfield:break-shield',(event,request)=>
     isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && shield.apply(request))
+  // Same native float window manager/preload as production; presentation is
+  // disabled via constructor dependency injection for this test only.
+  let floatNow=0, floatClosed=0
+  floating=new FloatTimerWindow({BrowserWindow,screen,sourceRoot,now:()=>floatNow,getMainWindow:()=>window,
+    onClosed:()=>{floatClosed++;window.webContents.send('farfield:float-closed')},present:false})
+  wirePrimaryLifecycle(window,{shield,floating,onClose:()=>{}})
+  ipcMain.handle('farfield:float-show',(event,snapshot)=>
+    isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.show(snapshot))
+  ipcMain.handle('farfield:float-update',(event,snapshot)=>
+    isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.update(snapshot))
+  ipcMain.on('farfield:float-close',event=>floating.closeFrom(event))
   await window.loadURL(APP_URL)
   const result=await window.webContents.executeJavaScript(`(async ()=>{
     const app = document.getElementById('root')
@@ -58,7 +72,52 @@ app.whenReady().then(async () => {
     return {rendered:app.childNodes.length>0,bridge:typeof bridge?.setBreakShield==='function',
       inactive,accepted,retired,replayRejected,node:typeof window.require,relay}
   })()`)
-  console.log(JSON.stringify({packaged:Boolean(archive),rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
-  if(!result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
+  // Exercise the real float preload and document via trusted main IPC.
+  const show=await window.webContents.executeJavaScript(`(async()=>{
+    const bridge=window.farfieldDesktop
+    window.__floatCloseEvents=0
+    window.__floatUnsubscribe=bridge.onFloatTimerClosed(()=>window.__floatCloseEvents++)
+    return bridge.showFloatTimer({remainingMs:20000,phase:'micro_break',uncertain:false})
+  })()`)
+  const mini=floating.window, miniId=mini?.id
+  if(!show || !mini || mini.isVisible()) throw Error('native floating window not hidden')
+  async function readMini(expected) {
+    const until=Date.now()+2000
+    let value
+    do {
+      value=await mini.webContents.executeJavaScript(`({time:document.getElementById('time').textContent,phase:document.getElementById('phase').textContent,node:typeof window.require})`)
+      if(value.time===expected) return value
+      await new Promise(r=>setTimeout(r,25))
+    } while(Date.now()<until)
+    throw Error('floating display did not update')
+  }
+  const first=await readMini('00:20')
+  const repeated=await window.webContents.executeJavaScript(`window.farfieldDesktop.showFloatTimer({remainingMs:19000,phase:'paused',uncertain:true})`)
+  const subsequent=await readMini('00:19')
+  const sameWindow=!!floating.window && floating.window.id===miniId
+  const invalid=await window.webContents.executeJavaScript(`window.farfieldDesktop.updateFloatTimer({remainingMs:18000,phase:'focus',uncertain:false,roomToken:'invalid'})`)
+  await readMini('--:--')
+  const fresh=await window.webContents.executeJavaScript(`window.farfieldDesktop.updateFloatTimer({remainingMs:18000,phase:'focus',uncertain:false})`)
+  await readMini('00:18')
+  floatNow+=3001;floating.tick(false)
+  const stale=await readMini('--:--')
+  // Simulate a user clicking the real mini close button in this hidden test.
+  await mini.webContents.executeJavaScript("document.getElementById('close').click()").catch(()=>{})
+  const closeDeadline=Date.now()+2000
+  while(floating.window && Date.now()<closeDeadline)await new Promise(r=>setTimeout(r,25))
+  const closeEvents=await window.webContents.executeJavaScript('window.__floatCloseEvents')
+  await window.webContents.executeJavaScript('window.__floatUnsubscribe()')
+  const miniOk=first.phase==='Look away' && first.node==='undefined' && repeated && sameWindow &&
+    subsequent.phase==='Paused · Sync uncertain' && !invalid && fresh && stale.phase==='Timer unavailable' &&
+    !floating.window && floatClosed===1 && closeEvents===1
+  // The actual same-display work-area refit adapter on a hidden window.
+  const display=screen.getPrimaryDisplay()
+  const geometry=overlayGeometry(display)
+  if(!geometry)throw Error('test runner reported invalid display geometry')
+  refitWindow=new BrowserWindow({show:false,frame:false,width:120,height:80,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}})
+  const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[refitWindow,geometry]])}) && !refitWindow.isVisible()
+  refitWindow.destroy();refitWindow=null
+  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  if(!miniOk || !refitOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
-}).catch(error=>{console.error('Smoke failed:',error.message); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})
+}).catch(error=>{console.error('Smoke failed:',error.message); if(floating)floating.close(); if(refitWindow&&!refitWindow.isDestroyed())refitWindow.destroy(); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})

@@ -8,13 +8,26 @@ const { ShieldController, isOverrideKey } = require('./shield.cjs')
 const { APP_URL, trustedRoute, isTopFrame } = require('./paths.cjs')
 const { configureSession } = require('./local-session.cjs')
 const { claimSingleInstance } = require('./single-instance.cjs')
+const { FloatTimerWindow } = require('./float-window.cjs')
+const { wirePrimaryLifecycle } = require('./primary-lifecycle.cjs')
+const { overlayGeometry, refitOverlayWorkArea } = require('./overlay-geometry.cjs')
 
 const PARTITION = 'persist:farfield-desktop-v1'
 const OVERLAY_URL = pathToFileURL(path.join(__dirname, 'overlay.html')).href
 const DIST = path.resolve(__dirname, app.isPackaged ? '../dist' : '../../dist')
 let mainWindow
 const overlays = new Set()
+const overlayRecords = new Map()
 let watchdog
+const floating = new FloatTimerWindow({
+  BrowserWindow, screen, sourceRoot: __dirname, now: () => performance.now(),
+  getMainWindow: () => mainWindow,
+  onClosed: () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      try { mainWindow.webContents.send('farfield:float-closed') } catch { /* primary already gone */ }
+    }
+  },
+})
 
 const shield = new ShieldController({
   now: () => performance.now(),
@@ -28,6 +41,7 @@ const shield = new ShieldController({
 function closeOverlays() {
   for (const window of [...overlays]) {
     overlays.delete(window)
+    overlayRecords.delete(window)
     if (!window.isDestroyed()) window.destroy()
   }
 }
@@ -54,10 +68,12 @@ function showOverlays() {
   if (!displays.length) throw Error('no display')
   const primary = screen.getPrimaryDisplay().id
   for (const display of displays) {
+    const geometry = overlayGeometry(display)
+    if (!geometry) throw Error('invalid display geometry')
     // Use the work area, not OS-exclusive fullscreen or global input hooks.
     // Taskbar/Dock/menu and operating-system recovery shortcuts remain available.
     const window = new BrowserWindow({
-      ...display.workArea,
+      ...geometry.workArea,
       show: false, frame: false, resizable: false, movable: false,
       fullscreenable: false, alwaysOnTop: true, skipTaskbar: true,
       backgroundColor: '#101b1a', webPreferences: {
@@ -68,12 +84,14 @@ function showOverlays() {
       },
     })
     overlays.add(window)
+    overlayRecords.set(window, geometry)
     denyNavigation(window, value => value === OVERLAY_URL)
     listenForOverride(window)
     window.setAlwaysOnTop(true, 'floating')
     if (process.platform === 'darwin') window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     window.on('closed', () => {
       // Closing even one overlay intentionally dismisses all of them.
+      overlayRecords.delete(window)
       if (overlays.delete(window)) shield.override()
     })
     window.webContents.on('render-process-gone', () => shield.override())
@@ -102,16 +120,8 @@ async function createMain() {
   })
   denyNavigation(mainWindow, trustedRoute)
   listenForOverride(mainWindow)
-  mainWindow.webContents.on('render-process-gone', () => shield.release(true))
-  mainWindow.webContents.on('unresponsive', () => shield.release(true))
-  mainWindow.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) shield.release(true)
-  })
-  mainWindow.on('minimize', () => shield.release(true))
-  mainWindow.on('closed', () => {
-    shield.release(true)
-    mainWindow = null
-    app.quit()
+  wirePrimaryLifecycle(mainWindow, {
+    shield, floating, onClose: () => { mainWindow = null; app.quit() },
   })
   mainWindow.once('ready-to-show', () => mainWindow?.show())
   await mainWindow.loadURL(APP_URL)
@@ -130,8 +140,23 @@ const primaryInstance = claimSingleInstance(app, () => {
 if (primaryInstance) {
   ipcMain.handle('farfield:break-shield', (event, request) => {
     if (!isTopFrame(event, mainWindow) || !trustedRoute(event.senderFrame.url)) return false
-    return shield.apply(request)
+    const accepted = shield.apply(request)
+    floating.setSuspended(Boolean(shield.current))
+    return accepted
   })
+
+  ipcMain.handle('farfield:float-show', (event, snapshot) => {
+    if (!isTopFrame(event, mainWindow) || !trustedRoute(event.senderFrame.url)) return false
+    floating.setSuspended(Boolean(shield.current))
+    return floating.show(snapshot)
+  })
+
+  ipcMain.handle('farfield:float-update', (event, snapshot) => {
+    if (!isTopFrame(event, mainWindow) || !trustedRoute(event.senderFrame.url)) return false
+    return floating.update(snapshot)
+  })
+
+  ipcMain.on('farfield:float-close', event => { floating.closeFrom(event) })
 
   ipcMain.on('farfield:overlay-override', event => {
     for (const window of overlays) {
@@ -144,22 +169,27 @@ if (primaryInstance) {
 
   app.whenReady().then(async () => {
     // The main-process timer continues even if a renderer is frozen or lost.
-    watchdog = setInterval(() => shield.tick(), 100)
+    watchdog = setInterval(() => { shield.tick(); floating.tick(Boolean(shield.current)) }, 100)
     screen.on('display-added', () => shield.override())
     screen.on('display-removed', () => shield.override())
-    screen.on('display-metrics-changed', () => shield.override())
-    powerMonitor.on('suspend', () => shield.release(true))
-    powerMonitor.on('lock-screen', () => shield.release(true))
+    screen.on('display-metrics-changed', (_event, display, changedMetrics) => {
+      if (!shield.current) return
+      if (!refitOverlayWorkArea({ display, changedMetrics, records: overlayRecords })) shield.override()
+    })
+    powerMonitor.on('suspend', () => { shield.release(true); floating.clear() })
+    powerMonitor.on('lock-screen', () => { shield.release(true); floating.clear() })
     try { await createMain() }
     catch (error) {
       // Don't print requests or pairing secrets into logs on errors.
       console.error('Farfield desktop could not initialize its bundled app.')
+      floating.close()
       shield.release(true)
       app.quit()
     }
   })
   app.on('before-quit', () => {
     clearInterval(watchdog)
+    floating.close()
     shield.release(true)
   })
   app.on('window-all-closed', () => app.quit())

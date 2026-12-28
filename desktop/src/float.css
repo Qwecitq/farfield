@@ -1,0 +1,14 @@
+:root { color-scheme: light; font-family: system-ui, sans-serif; background:#f4f1ea; color:#24231f; }
+body { margin:0; min-height:100vh; display:grid; place-items:center; }
+main { width:100%; box-sizing:border-box; padding:8px 12px; text-align:center; }
+.brand { text-transform:uppercase; letter-spacing:.18em; font-size:.65rem; color:#66635c; font-weight:600; }
+.time { font-family:Georgia,serif; font-size:clamp(2rem,16vw,3rem); line-height:1.12; font-variant-numeric:tabular-nums; margin:.15rem 0; }
+.phase { font-size:.79rem; min-height:1.2em; color:#66635c; }
+button { margin-top:.5rem; border:1px solid #d1cfc4; border-radius:.35rem; padding:.25rem .65rem; color:inherit; background:transparent; cursor:pointer; font:inherit; font-size:.72rem; }
+button:focus-visible { outline:2px solid #315f51; outline-offset:2px; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme:dark; background:#222522; color:#f5f0e6; }
+  .brand,.phase { color:#c1c9bf; }
+  button { border-color:#667368; }
+  button:focus-visible { outline-color:#b4d5c8; }
+}

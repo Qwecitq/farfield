@@ -28,6 +28,24 @@ Do not disable system-wide security protections or remove quarantine metadata.
 If organization-managed policy blocks execution, use the browser edition or
 build locally through the approved process.
 
+## Floating timer
+
+In the desktop app's **Focus** view, select **Float timer**. A small, movable
+native window stays above ordinary application windows and shows the main
+timer's current countdown and phase, including a notice if room sync is
+uncertain. It keeps mirroring the primary client while you visit other
+Farfield views or minimize its main window. This is a display only: start,
+pause, resume, reset and pairing still happen in the primary Farfield app.
+Close the floating timer using its close button, Escape, or the regular
+window close control. It does not start another timer or join a room.
+
+The native timer hides while the optional Break Shield is active and returns
+without taking focus afterward, if it was previously visible. If its primary
+timer stops reporting, it displays **Timer unavailable** instead of a stale
+countdown. It closes when the primary renderer is lost or the app quits.
+Web/PWA users continue to use their browser's Document Picture-in-Picture
+feature where supported.
+
 ## Optional Break Shield
 
 Enable Break Shield on the desktop device in Farfield settings. The setting
@@ -44,9 +62,12 @@ Farfield overlay has focus, or click **End screen overlay now** on any display,
 to dismiss all overlays without changing a shared timer. An active trusted
 break automatically releases when its remaining time reaches zero. The
 native safety limit is 60 seconds for look-away and 15 minutes for walk-away
-even if a longer custom break is configured. Pause, renderer loss, missing
-heartbeats for five seconds, display changes, sleep, close, or room
-uncertainty release the overlay. It cannot extend its native deadline from
+even if a longer custom break is configured. Ordinary app switching, main-window minimization and Dock/taskbar work-area
+changes no longer cancel an otherwise healthy active break. Pause, renderer
+loss, missing heartbeats for five seconds, genuine display topology changes,
+sleep, close, or room uncertainty release the overlay. A longer configured
+break continues on the primary timer after the native safety cap releases
+the optional overlay. It cannot extend its native deadline from
 later room updates. Once released for any reason, a break episode cannot
 reactivate, even if a delayed active request arrives or the renderer reloads.
 After a fault/override, new requests also cannot reopen it within the former
@@ -96,9 +117,14 @@ npm run smoke:instance --prefix desktop
 ```
 
 The test uses a temporary user profile and does not create a room, display a
-shield, modify system settings, read the user's browser, or upload any data.
-It checks the packaged-app origin and secure bridge, verifies no Node.js in
-the renderer and performs a read-only relay health request. Real multi-display,
+shield or floating timer, modify system settings, read the user's browser, or
+upload any data. It checks the packaged-app origin and secure bridge, verifies
+the hidden real mini window's authoritative display, single-window behavior,
+stale state and close control, exercises the work-area refit on a hidden
+window, verifies no Node.js in the renderer, and performs a read-only relay
+health request. Unit tests verify a full simulated healthy 20-second break
+across ordinary visibility changes; legitimate pause, emergency override and
+loss of a trusted heartbeat still release. Real multi-display,
 window-manager behavior and physical keyboard shortcuts must be verified by a
 user who opts in; this test cannot establish their behavior on all platforms.
 

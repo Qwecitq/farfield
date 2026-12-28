@@ -2,7 +2,7 @@
 
 const { contextBridge, ipcRenderer } = require('electron')
 
-// Expose exactly two narrow operations; do not expose ipcRenderer, Node,
+// Expose only narrow shield/display operations; do not expose ipcRenderer, Node,
 // filesystem, arbitrary channels, generic commands or Electron objects.
 contextBridge.exposeInMainWorld('farfieldDesktop', {
   setBreakShield(request) {
@@ -12,6 +12,18 @@ contextBridge.exposeInMainWorld('farfieldDesktop', {
     if (typeof callback !== 'function') return () => {}
     const listener = () => callback()
     ipcRenderer.on('farfield:shield-overridden', listener)
-    return () => ipcRenderer.removeListener('farfield:shield-overridden', listener)
+    return () => { ipcRenderer.removeListener('farfield:shield-overridden', listener) }
+  },
+  showFloatTimer(snapshot) {
+    return ipcRenderer.invoke('farfield:float-show', snapshot)
+  },
+  updateFloatTimer(snapshot) {
+    return ipcRenderer.invoke('farfield:float-update', snapshot)
+  },
+  onFloatTimerClosed(callback) {
+    if (typeof callback !== 'function') return () => {}
+    const listener = () => callback()
+    ipcRenderer.on('farfield:float-closed', listener)
+    return () => { ipcRenderer.removeListener('farfield:float-closed', listener) }
   },
 })
