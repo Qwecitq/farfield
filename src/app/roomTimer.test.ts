@@ -364,7 +364,13 @@ describe('Farfield application hook room synchronization', () => {
     expect(hook.result.current.floatTimerUncertain).toBe(false)
    }
    expect(hook.result.current.remaining).toBeLessThan(3000)
-   await act(async()=>vi.advanceTimersByTimeAsync(3000))
+   await act(async()=>vi.advanceTimersByTimeAsync(1000))
+   // At 19.1 seconds (last whole displayed second), healthy hidden break remains active.
+   expect(hook.result.current.shieldEligible).toBe(true)
+   expect(hook.result.current.remaining).toBeGreaterThan(0)
+   expect(hook.result.current.remaining).toBeLessThanOrEqual(1000)
+   await act(async()=>vi.advanceTimersByTimeAsync(1000))
+   // 20.1 seconds: the real 20-second canonical break is finished.
    expect(hook.result.current.shieldEligible).toBe(false)
    // New canonical break; real relay outage still releases promptly.
    const current=await independent.read()
