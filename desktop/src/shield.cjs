@@ -2,19 +2,31 @@
 
 const MAX_DURATION = Object.freeze({ lookAway: 60_000, walkAway: 900_000 })
 const HEARTBEAT_TIMEOUT = 5_000
+const MAX_INSTANCES = 10_000
 
 // Only these messages can reach the native overlay controller. An invalid
 // message is treated as uncertainty, which always releases rather than locks.
+function validIdentity(input) {
+  return typeof input.breakId === 'string' && Boolean(input.breakId.trim()) &&
+    input.breakId.length <= 256 && !/[\u0000-\u001f\u007f]/u.test(input.breakId) &&
+    Number.isSafeInteger(input.generation) && input.generation > 0
+}
+
 function parseShieldRequest(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
   const keys = Object.keys(input).sort().join(',')
   if (keys === 'active' && input.active === false) return { active: false }
-  if (keys !== 'active,durationMs,phase' || input.active !== true ||
+  if (keys === 'active,breakId,generation' && input.active === false && validIdentity(input)) {
+    return { active: false, breakId: input.breakId, generation: input.generation }
+  }
+  if (keys !== 'active,breakId,durationMs,generation,phase' || input.active !== true ||
     typeof input.phase !== 'string' || !Object.hasOwn(MAX_DURATION, input.phase) ||
-    !Number.isFinite(input.durationMs) || input.durationMs <= 0) return null
+    !Number.isFinite(input.durationMs) || input.durationMs <= 0 || !validIdentity(input)) return null
   return {
     active: true,
     phase: input.phase,
+    breakId: input.breakId,
+    generation: input.generation,
     durationMs: Math.min(Math.ceil(input.durationMs), MAX_DURATION[input.phase]),
   }
 }
@@ -25,8 +37,11 @@ function isOverrideKey(input) {
     (Boolean(input.control) && (input.key === 'Delete' || input.key === 'Backspace'))
 }
 
-// Main process owns a monotonic deadline and a short renderer-heartbeat lease.
-// Repeated calls can only shorten this deadline, never increase it.
+// Main owns both a monotonic deadline and a short renderer-heartbeat lease.
+// A break is a stable local identifier plus a strictly increasing generation.
+// Any release permanently retires that instance in this process, even if an
+// inactive message is followed by a delayed/duplicate active message.
+// A different generation for a retired ID never makes it new.
 class ShieldController {
   constructor({ now, start, stop, override }) {
     this.now = now
@@ -34,8 +49,16 @@ class ShieldController {
     this.stop = stop
     this.notifyOverride = override
     this.current = null
-    this.latched = false
+    this.highestGeneration = 0
+    this.retired = new Set()
+    this.exhausted = false
     this.blockedUntil = 0
+  }
+
+  retire(instance) {
+    this.highestGeneration = Math.max(this.highestGeneration, instance.generation)
+    if (this.retired.size >= MAX_INSTANCES) this.exhausted = true
+    else this.retired.add(instance.breakId)
   }
 
   apply(raw) {
@@ -43,24 +66,36 @@ class ShieldController {
     if (!request) { this.release(true); return false }
     if (!request.active) {
       this.release(false)
-      this.latched = false
+      // A known inactive episode may race its *first* active message. Retire
+      // the identity even if no window for that episode was ever created.
+      if (request.breakId) this.retire(request)
       return true
     }
     this.tick()
-    if (this.latched || this.now() < this.blockedUntil) return false
     const time = this.now()
     if (this.current) {
-      if (this.current.phase !== request.phase) {
-        // Require a genuine inactive transition before changing break type.
+      if (this.current.breakId !== request.breakId ||
+          this.current.generation !== request.generation ||
+          this.current.phase !== request.phase) {
+        // Unexpected episode change while active: release both identities.
         this.release(true)
+        this.retire(request)
         return false
       }
       this.current.deadline = Math.min(this.current.deadline, time + request.durationMs)
       this.current.heartbeat = time + HEARTBEAT_TIMEOUT
       return true
     }
+    if (this.exhausted || request.generation <= this.highestGeneration ||
+        this.retired.has(request.breakId) || time < this.blockedUntil) {
+      this.retire(request)
+      return false
+    }
+    this.highestGeneration = request.generation
     this.current = {
       phase: request.phase,
+      breakId: request.breakId,
+      generation: request.generation,
       deadline: time + request.durationMs,
       heartbeat: time + HEARTBEAT_TIMEOUT,
     }
@@ -79,13 +114,14 @@ class ShieldController {
     if (time >= this.current.deadline || time >= this.current.heartbeat) this.release(true)
   }
 
-  release(latch = true) {
+  release(fault = true) {
     if (!this.current) return
-    if (latch) this.latched = true
-    // A fault or override cannot be followed by an immediate remote reopening.
-    // Retain the previous local bounded deadline even across inactive messages.
-    if (latch) this.blockedUntil = Math.max(this.blockedUntil, this.current.deadline)
+    const old = this.current
     this.current = null
+    this.retire(old)
+    // After a fault or override, even a different identity cannot reopen the
+    // native overlay inside the preceding local bounded deadline.
+    if (fault) this.blockedUntil = Math.max(this.blockedUntil, old.deadline)
     this.stop()
   }
 

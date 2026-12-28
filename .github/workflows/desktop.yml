@@ -1,8 +1,6 @@
 name: Farfield desktop packages
 on:
   workflow_dispatch:
-  pull_request:
-    paths: ['desktop/**', 'src/**', 'public/**', '.github/workflows/desktop.yml']
   push:
     tags: ['desktop-v*']
 permissions:
@@ -56,7 +54,7 @@ jobs:
         with:
           name: farfield-desktop-${{ matrix.os }}
           path: desktop/artifacts/*
-          retention-days: 14
+          retention-days: 1
           if-no-files-found: error
   release:
     # Explicit reviewed release tag only; main-branch pushes and PRs never publish.

@@ -45,8 +45,10 @@ native safety limit is 60 seconds for look-away and 15 minutes for walk-away
 even if a longer custom break is configured. Pause, renderer loss, missing
 heartbeats for five seconds, display changes, sleep, close, or room
 uncertainty release the overlay. It cannot extend its native deadline from
-later room updates. Following an override/fault, later requests cannot reopen
-it within the former bounded break deadline. OS-specific fullscreen spaces
+later room updates. Once released for any reason, a break episode cannot
+reactivate, even if a delayed active request arrives or the renderer reloads.
+After a fault/override, new requests also cannot reopen it within the former
+bounded local deadline. OS-specific fullscreen spaces
 may behave differently; normal OS recovery controls remain active.
 
 Alert volume is set to maximum *within the app*; OS volume, mute and DND remain
@@ -98,8 +100,8 @@ window-manager behavior and physical keyboard shortcuts must be verified by a
 user who opts in; this test cannot establish their behavior on all platforms.
 
 The GitHub Actions workflow uses free standard public-repository runners.
-Pull requests and manual builds generate verified archives without deploying.
-Only an explicit reviewed `desktop-v*` tag can publish release downloads.
+Manual builds generate temporary verified archives without deploying.
+Artifacts expire after one day to minimize storage. Only an explicit reviewed `desktop-v*` tag can publish release downloads.
 The desktop build is distinct from GitHub Pages deployment; it does not create
 new servers, change Cloudflare configuration, or charge users. Standard GitHub
 public runner/release availability is subject to the service's terms.
