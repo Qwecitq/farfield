@@ -1,0 +1,39 @@
+import type { SessionState } from './types.ts'
+
+export type ShieldPhase = 'lookAway' | 'walkAway'
+export type ShieldRequest =
+  | { active: false }
+  | { active: true; durationMs: number; phase: ShieldPhase }
+
+// A break override is device-local and never an instruction to the shared timer.
+export function breakIdentity(state: SessionState, offsetMs = 0): string | null {
+  if (!state.sessionId || !state.currentBreakKind || state.currentBreakStartedAt == null ||
+      !Number.isFinite(state.currentBreakStartedAt) || !Number.isFinite(offsetMs)) return null
+  return JSON.stringify([state.sessionId, state.currentBreakKind, Math.round(state.currentBreakStartedAt - offsetMs)])
+}
+
+export function shieldPhase(state: SessionState): ShieldPhase | null {
+  if (state.phase === 'micro_break') return 'lookAway'
+  if (state.phase === 'macro_break') return 'walkAway'
+  return null
+}
+
+export function boundedShieldDuration(phase: ShieldPhase, remainingMs: number): number {
+  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 0
+  return Math.max(0, Math.floor(Math.min(remainingMs, phase === 'lookAway' ? 60_000 : 900_000)))
+}
+
+export function isShieldOverrideKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey'>): boolean {
+  return event.key === 'Escape' || (event.ctrlKey && (event.key === 'Delete' || event.key === 'Backspace'))
+}
+
+// A fresh canonical observation is required for paired devices. A known
+// alerts-only or offline room does not authorize a shield.
+export function freshSharedBreak(input: {
+  matched: boolean; synced: boolean; pending: boolean; online: boolean
+  observedAt: number | null; now: number; observedKey: string | null; currentKey: string | null
+}): boolean {
+  return input.matched && input.synced && !input.pending && input.online &&
+    input.observedAt !== null && input.now >= input.observedAt && input.now - input.observedAt <= 5000 &&
+    input.observedKey !== null && input.observedKey === input.currentKey
+}

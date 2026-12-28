@@ -309,4 +309,47 @@ describe('Farfield application hook room synchronization', () => {
    expect(remote.writes).toBe(0)
   } finally{hook.unmount()}
  })
+ it('a paired shield is eligible only for a fresh canonical break and releases on relay failure',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...auth,roomRelayUrl:auth.relayUrl,roomTimerProtocol:1,breakShieldEnabled:true}})
+  await remote.fetcher(auth.relayUrl+'/v1/rooms',{method:'POST',headers:{'content-type':'application/json','x-room-id':auth.roomId},body:JSON.stringify({roomId:auth.roomId,token:auth.roomToken})})
+  const independent=new RoomTimerClient(auth,remote.fetcher)
+  const at=Date.now(), seeded=practiceEyeRest(createIdleSession(BUILTIN_PROFILES[0],''),at)
+  expect((await independent.write(0,seeded,at)).status).toBe('ok')
+  const hook=renderHook(()=>useFarfield())
+  try {
+   await waitFor(()=>expect(hook.result.current.shieldEligible).toBe(true))
+   expect(hook.result.current.shieldPhase).toBe('lookAway')
+   const key=hook.result.current.shieldKey
+   await act(async()=>window.dispatchEvent(new Event('online')))
+   expect(hook.result.current.shieldKey).toBe(key)
+   const n=remote.writes
+   remote.setOnline(false)
+   await act(async()=>window.dispatchEvent(new Event('online')))
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('offline'),{timeout:4000})
+   expect(hook.result.current.shieldEligible).toBe(false)
+   expect(remote.writes).toBe(n)
+  }finally{hook.unmount()}
+ })
+
+ it('native desktop refuses custom relay credentials and keeps pairing isolated',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}}}
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...auth,roomRelayUrl:auth.relayUrl}})
+  const hook=renderHook(()=>useFarfield())
+  try {
+   expect(hook.result.current.desktopShell).toBe(true)
+   expect(hook.result.current.pairedRelayUrl).toBe('')
+   await act(async()=>hook.result.current.joinPairing('room_unintended','token_unintended','https://custom.example'))
+   expect(hook.result.current.roomSyncMessage).toMatch(/Desktop uses only/)
+   expect(remote.requests.filter(x=>x.url.startsWith('https://custom.example')||x.token?.includes(auth.roomToken))).toHaveLength(0)
+  }finally{hook.unmount();delete window.farfieldDesktop}
+ })
+
 })

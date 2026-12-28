@@ -1,0 +1,113 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { boundedShieldDuration, isShieldOverrideKey, type ShieldPhase } from '../core/breakShield.ts'
+import { nativeShieldBridge, sendShieldRequest } from '../platform/shieldBridge.ts'
+
+const OVERRIDE_KEY = 'farfield.break-shield.override.v1'
+const ARMED_KEY = 'farfield.break-shield.armed.v1'
+function readOverride(): string | null {
+  try { return sessionStorage.getItem(OVERRIDE_KEY) } catch { return null }
+}
+function readArmed(): string | null {
+  try { return sessionStorage.getItem(ARMED_KEY) } catch { return null }
+}
+function saveArmed(key: string): void {
+  try { sessionStorage.setItem(ARMED_KEY, key) } catch { /* fail-open behavior in current instance remains */ }
+}
+function saveOverride(key: string): void {
+  try { sessionStorage.setItem(OVERRIDE_KEY, key) } catch { /* local memory remains authoritative */ }
+}
+interface Gate { key: string; deadline: number; released: boolean }
+
+// This component is an optional local display overlay, never a timer mutation.
+// A monotonic deadline and a native short watchdog make time/relay failures
+// release rather than extend the shield.
+export function useBreakShield(input: {
+  enabled: boolean; eligible: boolean; breakKey: string | null
+  phase: ShieldPhase | null; remainingMs: number
+}) {
+  const { enabled, eligible, breakKey, phase, remainingMs } = input
+  const [gate, setGate] = useState<Gate | null>(null)
+  const [overrideKey, setOverrideKey] = useState<string | null>(readOverride)
+  const [priorArmedKey] = useState<string | null>(readArmed)
+  const releasedImmediately = useRef<string | null>(null)
+  const latest = useRef(input)
+  latest.current = input
+  const gateRef = useRef(gate)
+  gateRef.current = gate
+  const shortest = useRef<{ key: string; deadline: number } | null>(null)
+  if (gate && gate.key === breakKey) {
+    // Never extend a displayed/issued deadline after a clock correction.
+    const candidate = Math.min(gate.deadline, performance.now() + Math.max(0, remainingMs))
+    if (shortest.current?.key !== gate.key) shortest.current = { key: gate.key, deadline: candidate }
+    else shortest.current.deadline = Math.min(shortest.current.deadline, candidate)
+  }
+  const currentOverride = overrideKey === breakKey
+  const allowed = enabled && eligible && !!breakKey && !!phase && !currentOverride && priorArmedKey !== breakKey && remainingMs > 0
+  // A lost/paused/disabled existing break is fail-open for that episode.
+  useEffect(() => {
+    if (!breakKey) return
+    if (!allowed) {
+      if (gate?.key === breakKey && !gate.released) setGate({ ...gate, released: true })
+      return
+    }
+    if (gate?.key !== breakKey) {
+      const duration = boundedShieldDuration(phase!, remainingMs)
+      if (duration > 0) {
+        saveArmed(breakKey) // A reload of the same break releases instead of relocking.
+        setGate({ key: breakKey, deadline: performance.now() + duration, released: false })
+      }
+    }
+  }, [allowed, breakKey, phase, remainingMs, gate])
+
+  const shieldRemaining = gate?.key === breakKey && !gate.released
+    ? Math.max(0, Math.min(remainingMs, (shortest.current?.deadline ?? gate.deadline) - performance.now())) : 0
+  const active = allowed && shieldRemaining > 0
+
+  const override = useCallback(() => {
+    const key = latest.current.breakKey
+    if (key) {
+      releasedImmediately.current = key
+      saveOverride(key)
+      setOverrideKey(key)
+      setGate(prev => prev?.key === key ? { ...prev, released: true } : prev)
+    }
+    // No relay call, no pause/reset/complete/snooze; only release this display.
+    sendShieldRequest({ active: false })
+  }, [])
+
+  useEffect(() => {
+    const bridge = nativeShieldBridge()
+    try { return bridge?.onShieldOverride(override) } catch { return undefined }
+  }, [override])
+
+  useEffect(() => {
+    if (!active || !phase || !breakKey) return
+    const heartbeat = () => {
+      const s = latest.current; const g = gateRef.current
+      if (releasedImmediately.current === breakKey || !s.enabled || !s.eligible || s.breakKey !== breakKey || !g || g.released || g.key !== breakKey || s.phase !== phase) {
+        sendShieldRequest({ active: false }); return
+      }
+      const durationMs = boundedShieldDuration(phase, Math.min(s.remainingMs, (shortest.current?.key === breakKey ? shortest.current.deadline : g.deadline) - performance.now()))
+      if (durationMs > 0) sendShieldRequest({ active: true, phase, durationMs })
+      else sendShieldRequest({ active: false })
+    }
+    heartbeat()
+    const interval = window.setInterval(heartbeat, 1000)
+    return () => { window.clearInterval(interval); sendShieldRequest({ active: false }) }
+  }, [active, phase, breakKey])
+
+  useEffect(() => {
+    if (!active) return
+    const onKey = (event: KeyboardEvent) => {
+      if (!isShieldOverrideKey(event)) return
+      // Do not consume other browser/OS shortcuts.
+      event.preventDefault()
+      event.stopPropagation()
+      override()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [active, override])
+
+  return { active, shieldRemaining, phase, override }
+}

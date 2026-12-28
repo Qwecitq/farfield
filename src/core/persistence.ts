@@ -16,6 +16,8 @@ export const STORAGE_KEY = 'farfield.v1'
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
   muted: false,
+  alertVolume: 100,
+  breakShieldEnabled: false,
   idleThresholdSec: 90,
   idlePolicy: 'pause',
   presentationPolicy: 'defer',
@@ -80,6 +82,10 @@ export function defaultStore(): PersistedStore {
   }
 }
 
+export function sanitizeAlertVolume(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : 100
+}
+
 export function loadStore(storage: Pick<Storage, 'getItem'> = localStorage): PersistedStore {
   try {
     const raw = storage.getItem(STORAGE_KEY)
@@ -89,7 +95,7 @@ export function loadStore(storage: Pick<Storage, 'getItem'> = localStorage): Per
     const split = splitProfiles(profiles)
     return {
       version: 1,
-      settings: { ...DEFAULT_SETTINGS, ...parsed.settings },
+      settings: { ...DEFAULT_SETTINGS, ...parsed.settings, alertVolume: sanitizeAlertVolume(parsed.settings?.alertVolume), breakShieldEnabled: parsed.settings?.breakShieldEnabled === true },
       profiles: split.builtins,
       customProfiles: split.custom,
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],

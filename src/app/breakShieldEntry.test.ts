@@ -1,0 +1,39 @@
+import { createElement } from 'react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import App from '../App.tsx'
+import { defaultStore, loadStore, saveStore } from '../core/persistence.ts'
+import type { ShieldRequest } from '../core/breakShield.ts'
+afterEach(()=>{cleanup();localStorage.clear();sessionStorage.clear();delete window.farfieldDesktop;vi.unstubAllGlobals()})
+describe('actual Farfield interface with optional break shield',()=>{
+ it('setting is off by default, activates only on break, visible override leaves the break timer running',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}',{status:404})))
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore(defaultStore())
+  const sent:ShieldRequest[]=[]
+  // Optional companion bridge is local and deliberately narrow.
+  window.farfieldDesktop={setBreakShield(r){sent.push(r)},onShieldOverride(){return ()=>{}}}
+  render(createElement(App))
+  fireEvent.click(screen.getByRole('button',{name:'Background'}))
+  const shield=screen.getByRole('checkbox',{name:'Use optional break shield on this device'}) as HTMLInputElement
+  expect(shield.checked).toBe(false)
+  expect((screen.getByRole('slider',{name:'Alert volume'}) as HTMLInputElement).value).toBe('100')
+  fireEvent.change(screen.getByRole('slider',{name:'Alert volume'}),{target:{value:'37'}})
+  expect(loadStore().settings.alertVolume).toBe(37)
+  fireEvent.click(shield)
+  expect(loadStore().settings.breakShieldEnabled).toBe(true)
+  expect(sent.some(x=>x.active)).toBe(false)
+  fireEvent.click(screen.getByRole('button',{name:'Focus'}))
+  fireEvent.click(screen.getByRole('button',{name:'Try the eye-rest cue'}))
+  await waitFor(()=>expect(screen.getByRole('dialog',{name:'Look Away'})).toBeTruthy())
+  expect(sent.some(x=>x.active&&x.phase==='lookAway')).toBe(true)
+  const before=loadStore().activeSession
+  await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Dismiss shield now'})))
+  expect(screen.queryByRole('dialog',{name:'Look Away'})).toBeNull()
+  expect(screen.getByText(/Look 20 feet away/)).toBeTruthy()
+  expect(loadStore().activeSession?.phase).toBe('micro_break')
+  expect(loadStore().activeSession?.sessionId).toBe(before?.sessionId)
+  expect(sent.at(-1)).toEqual({active:false})
+ })
+})

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   chimeMotif,
+  normalizedChimeGains, SAFE_CHIME_PEAK, stopChime,
   installAudioUnlock,
   playChime,
   resetAudioForTests,
@@ -157,5 +158,33 @@ describe('Web Audio playback and unlock', () => {
 
     const peak = fake.gains[0]?.gain.exponentialRampToValueAtTime.mock.calls[0]?.[0]
     expect(peak).toBeGreaterThanOrEqual(0.16)
+  })
+})
+
+describe('device volume normalization', () => {
+  it('defaults to the safe app ceiling without clipping and scales linearly', () => {
+    for (const tone of ['soft','bell','wood'] as const) {
+      for (const cue of ['break-start','break-end'] as const) {
+        const notes = chimeMotif(tone,cue).notes
+        expect(normalizedChimeGains(notes,100).reduce((a,b)=>a+b,0)).toBeCloseTo(SAFE_CHIME_PEAK)
+        expect(normalizedChimeGains(notes,50).reduce((a,b)=>a+b,0)).toBeCloseTo(SAFE_CHIME_PEAK/2)
+        expect(normalizedChimeGains(notes,0)).toEqual(notes.map(()=>0))
+      }
+    }
+  })
+  it('actual played gains honor volume and replacement prevents repeated motif summing', async () => {
+    const fake = installFakeAudio()
+    await playChime('wood','break-start',100)
+    const first = fake.oscillators.slice()
+    const sum = fake.gains.reduce((n, x) => n + x.gain.exponentialRampToValueAtTime.mock.calls[0]![0], 0)
+    expect(sum).toBeCloseTo(.8)
+    await playChime('soft','break-end',50)
+    expect(first.every(o => o.stop.mock.calls.length >= 2)).toBe(true)
+    const last = fake.gains.slice(-2)
+    expect(last.reduce((n,x)=>n+x.gain.exponentialRampToValueAtTime.mock.calls[0]![0],0)).toBeCloseTo(.4)
+    const n=fake.oscillators.length
+    stopChime()
+    await playChime('soft','break-start',0)
+    expect(fake.oscillators.length).toBe(n)
   })
 })

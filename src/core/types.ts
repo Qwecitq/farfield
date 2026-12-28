@@ -104,6 +104,8 @@ export interface SessionState {
 export interface AppSettings {
   theme: Theme
   muted: boolean
+  alertVolume: number
+  breakShieldEnabled: boolean
   idleThresholdSec: number
   idlePolicy: IdlePolicy
   presentationPolicy: PresentationPolicy
