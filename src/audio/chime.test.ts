@@ -202,3 +202,17 @@ it('mute/stop cancels a pending asynchronous audio unlock without playing a stal
   await playChime('soft','break-start',100)
   expect(fake.oscillators).toHaveLength(2)
 })
+
+it('a nonzero volume change cancels a queued loud cue; the next cue uses the lower gain', async () => {
+  const fake=installFakeAudio()
+  let resume!:()=>void
+  const waiting=new Promise<void>(resolve=>{resume=resolve})
+  fake.resume=vi.fn(async()=>{await waiting;fake.state='running'})
+  const loud=playChime('wood','break-start',100)
+  stopChime() // same cancellation invoked on a local alertVolume change
+  resume()
+  await loud
+  expect(fake.oscillators).toHaveLength(0)
+  await playChime('wood','break-start',37)
+  expect(fake.gains.reduce((n,x)=>n+x.gain.exponentialRampToValueAtTime.mock.calls[0]![0],0)).toBeCloseTo(.8*.37)
+})

@@ -2,6 +2,7 @@ import { createElement } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.tsx'
+import * as audio from '../audio/chime.ts'
 import { defaultStore, loadStore, saveStore } from '../core/persistence.ts'
 import type { ShieldRequest } from '../core/breakShield.ts'
 afterEach(()=>{cleanup();localStorage.clear();sessionStorage.clear();delete window.farfieldDesktop;vi.unstubAllGlobals()})
@@ -19,8 +20,11 @@ describe('actual Farfield interface with optional break shield',()=>{
   const shield=screen.getByRole('checkbox',{name:'Use optional break shield on this device'}) as HTMLInputElement
   expect(shield.checked).toBe(false)
   expect((screen.getByRole('slider',{name:'Alert volume'}) as HTMLInputElement).value).toBe('100')
+  const stop=vi.spyOn(audio,'stopChime')
   fireEvent.change(screen.getByRole('slider',{name:'Alert volume'}),{target:{value:'37'}})
   expect(loadStore().settings.alertVolume).toBe(37)
+  expect(stop).toHaveBeenCalled()
+  stop.mockRestore()
   fireEvent.click(shield)
   expect(loadStore().settings.breakShieldEnabled).toBe(true)
   expect(sent.some(x=>x.active)).toBe(false)

@@ -226,11 +226,12 @@ export function useFarfield() {
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     if ('muted' in patch || 'alertVolume' in patch) {
       // Audio decisions after an awaited relay claim must see immediate local mute/volume.
+      const priorAudio = settingsRef.current
       settingsRef.current = { ...settingsRef.current,
         muted: patch.muted ?? settingsRef.current.muted,
         alertVolume: 'alertVolume' in patch ? sanitizeAlertVolume(patch.alertVolume) : settingsRef.current.alertVolume,
       }
-      if (settingsRef.current.muted || settingsRef.current.alertVolume === 0) stopChime()
+      if (settingsRef.current.muted || settingsRef.current.alertVolume === 0 || priorAudio.muted !== settingsRef.current.muted || priorAudio.alertVolume !== settingsRef.current.alertVolume) stopChime()
     }
     if ('relayUrl' in patch || 'roomId' in patch || 'roomToken' in patch || 'roomRelayUrl' in patch) {
       pairingAttempt.current?.abort()
