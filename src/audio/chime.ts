@@ -20,6 +20,16 @@ export interface ChimeMotif {
 
 let context: AudioContext | null = null
 let unlocked = false
+let playing: OscillatorNode[] = []
+let playGeneration = 0
+// App-level ceiling: maximum theoretical sum of overlapping oscillator gains
+// stays below full-scale output. OS/browser/system volume remains untouched.
+export const SAFE_CHIME_PEAK = 0.8
+export function normalizedChimeGains(notes: ChimeNote[], volume: number): number[] {
+  const safeVolume = Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) / 100 : 0
+  const sum = notes.reduce((total, note) => total + note.gain, 0)
+  return notes.map(note => sum > 0 ? note.gain / sum * SAFE_CHIME_PEAK * safeVolume : 0)
+}
 
 const MOTIFS: Record<ChimeTone, Record<ChimeCue, ChimeNote[]>> = {
   soft: {
@@ -75,6 +85,8 @@ export function chimeMotif(tone: ChimeTone, cue: ChimeCue): ChimeMotif {
 export function resetAudioForTests(): void {
   context = null
   unlocked = false
+  playing = []
+  playGeneration += 1
 }
 
 function playSilentUnlock(ctx: AudioContext): void {
@@ -114,13 +126,31 @@ export function installAudioUnlock(): () => void {
   }
 }
 
-export async function playChime(tone: ChimeTone, cue: ChimeCue = 'break-start'): Promise<void> {
+function stopPlayingOscillators(): void {
+  if (!context) return
+  for (const osc of playing) { try { osc.stop(context.currentTime) } catch { /* already ended */ } }
+  playing = []
+}
+
+export function stopChime(): void {
+  playGeneration += 1 // invalidate audio that is still waiting for async unlock
+  stopPlayingOscillators()
+}
+
+export async function playChime(tone: ChimeTone, cue: ChimeCue = 'break-start', volume = 100): Promise<void> {
+  const generation = ++playGeneration
   const ctx = getContext()
   if (!ctx) return
   await unlockAudio()
+  if (generation !== playGeneration || ctx.state !== 'running') return
   const motif = chimeMotif(tone, cue)
+  const targets = normalizedChimeGains(motif.notes, volume)
   const now = ctx.currentTime
-  for (const note of motif.notes) {
+  // Replace an in-flight motif instead of summing multiple loud motifs
+  // (e.g., rapid test taps or a break end shortly after its start).
+  stopPlayingOscillators()
+  if (!targets.some(gain => gain > 0)) return
+  for (const [index, note] of motif.notes.entries()) {
     const osc = ctx.createOscillator()
     const gain = ctx.createGain()
     const start = now + note.startOffset
@@ -129,11 +159,12 @@ export async function playChime(tone: ChimeTone, cue: ChimeCue = 'break-start'):
     osc.type = note.type
     osc.frequency.value = note.freq
     gain.gain.setValueAtTime(0.0001, start)
-    gain.gain.exponentialRampToValueAtTime(note.gain, attackAt)
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, targets[index]!), attackAt)
     gain.gain.exponentialRampToValueAtTime(0.0001, end)
     osc.connect(gain)
     gain.connect(ctx.destination)
     osc.start(start)
     osc.stop(end + 0.02)
+    playing.push(osc)
   }
 }

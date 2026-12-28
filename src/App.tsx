@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { useFarfield } from './app/useFarfield.ts'
+import { useBreakShield } from './app/useBreakShield.ts'
+import { DESKTOP_PAIRING_PAGE, DESKTOP_RELAY_URL, nativeShieldBridge } from './platform/shieldBridge.ts'
 import { downloadText, exportSessionsCsv, exportSessionsJson } from './core/exportLogs.ts'
 import { formatBreakCountdown, formatCountdown, formatDurationShort } from './core/format.ts'
 import { resolvePairingJoin } from './core/pairing.ts'
@@ -9,13 +11,14 @@ import { isBreakPhase } from './core/session.ts'
 import type { Profile, ReminderStyle } from './core/types.ts'
 
 function BreakSurface({
-  app,
+  app, gentleOnly = false,
 }: {
   app: ReturnType<typeof useFarfield>
+  gentleOnly?: boolean
 }) {
   const { session, remaining } = app
   if (!isBreakPhase(session.phase) || app.presenting) return null
-  const style = session.profile.reminderStyle
+  const style = gentleOnly ? 'gentle' : session.profile.reminderStyle
   const seconds = formatBreakCountdown(remaining)
   const progress = session.clock.durationMs === 0 ? 1 : 1 - remaining / session.clock.durationMs
   const circumference = 2 * Math.PI * 78
@@ -69,6 +72,27 @@ function BreakSurface({
             : 'Soften your gaze. Look about 20 feet away and blink slowly.'}
         </p>
         {actions}
+      </div>
+    </div>
+  )
+}
+
+function BreakShieldSurface({ shield }: { shield: ReturnType<typeof useBreakShield> }) {
+  const button = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    button.current?.focus({ preventScroll: true })
+    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }) }
+  }, [])
+  return (
+    <div className="overlay break-shield" data-farfield-break-shield role="dialog" aria-modal="true" aria-labelledby="break-shield-title" aria-describedby="break-shield-description">
+      <div className="break-card">
+        <p className="shield-kicker">Time for a screen break</p>
+        <h2 id="break-shield-title">{shield.phase === 'walkAway' ? 'Walk Away' : 'Look Away'}</h2>
+        <div className="shield-countdown tabular" aria-label="Shield countdown">{formatCountdown(shield.shieldRemaining)}</div>
+        <p id="break-shield-description">{shield.phase === 'walkAway' ? 'Stand up, stretch and step away from the screen.' : 'Look toward something about 20 feet away and blink gently.'}</p>
+        <button ref={button} className="btn primary shield-override" type="button" onClick={shield.override}>Dismiss shield now</button>
+        <p className="muted">Ctrl + Delete or Esc · closes this shield only; the break timer continues.</p>
       </div>
     </div>
   )
@@ -403,7 +427,7 @@ function LogView({ app }: { app: ReturnType<typeof useFarfield> }) {
 function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
   const ios = useMemo(() => /iPhone|iPad|iPod/i.test(navigator.userAgent), [])
   const horizon = app.horizon
-  const [relayDraft, setRelayDraft] = useState(app.store.settings.relayUrl)
+  const [relayDraft, setRelayDraft] = useState(app.desktopShell ? DESKTOP_RELAY_URL : app.store.settings.relayUrl)
   const [relayMessage, setRelayMessage] = useState<string | null>(null)
   const [joinCode, setJoinCode] = useState('')
   const [joinMessage, setJoinMessage] = useState<string | null>(null)
@@ -411,7 +435,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
 
   const pairingLink =
     app.store.settings.roomId && app.store.settings.roomToken && app.pairedRelayUrl
-      ? `${appRootUrl()}?pair=${encodeURIComponent(app.store.settings.roomId)}&token=${encodeURIComponent(app.store.settings.roomToken)}&relay=${encodeURIComponent(app.pairedRelayUrl)}`
+      ? `${app.desktopShell ? DESKTOP_PAIRING_PAGE : appRootUrl()}?pair=${encodeURIComponent(app.store.settings.roomId)}&token=${encodeURIComponent(app.store.settings.roomToken)}&relay=${encodeURIComponent(app.pairedRelayUrl)}`
       : ''
 
   useEffect(() => {
@@ -445,14 +469,15 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
           <span>Relay URL</span>
           <input
             value={relayDraft}
+            disabled={app.desktopShell}
             placeholder={app.relayBuiltIn ? 'Built-in relay' : app.relayDefault ? 'Default relay' : 'https://your-relay.example'}
             onChange={(event) => setRelayDraft(event.target.value)}
           />
         </label>
-        <p className="muted">Leave this field empty and save to use the default relay.</p>
+        <p className="muted">{app.desktopShell ? 'Desktop uses Farfield’s built-in public relay. Custom relay URLs remain available in the web app.' : 'Leave this field empty and save to use the default relay.'}</p>
         <div className="row">
           <button
-            className="btn primary"
+            className="btn primary" disabled={app.desktopShell}
             onClick={() => {
               app.updateSettings({ relayUrl: relayDraft.trim() })
               setRelayMessage('Relay URL saved.')
@@ -516,7 +541,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
       <div className="card">
         <h2>Runtime</h2>
         <div className="status-grid">
-          <div><div className="muted">Shell</div>{app.store.device.shell}</div>
+          <div><div className="muted">Shell</div>{app.desktopShell ? 'Desktop companion' : app.store.device.shell}</div>
           <div><div className="muted">Platform</div>{app.store.device.platform}</div>
           <div><div className="muted">Device</div>{app.store.device.name}</div>
           <div><div className="muted">Relay</div>{app.relayOk ? 'Reachable' : 'Local only'}</div>
@@ -559,6 +584,27 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
       </div>
       <div className="card stack">
         <h2>Focus and idle</h2>
+        <label className="row">
+          <input type="checkbox" checked={app.store.settings.breakShieldEnabled} onChange={event => app.updateSettings({ breakShieldEnabled: event.target.checked })} />
+          <span>Use optional break shield on this device</span>
+        </label>
+        <p className="muted">
+          {nativeShieldBridge()
+            ? 'The desktop app can cover your displays during Look Away and Walk Away. It releases automatically or immediately with Ctrl + Delete / Esc.'
+            : 'In your browser, Farfield can cover only its own page during Look Away and Walk Away. It cannot lock other apps.'}
+          {' '}Dismiss at any time; this never changes the shared timer. The local shield is capped at 60 seconds for Look Away and 15 minutes for Walk Away.
+        </p>
+        <label className="field">
+          <span>Alert volume · {app.store.settings.alertVolume}%</span>
+          <input type="range" min="0" max="100" step="1" value={app.store.settings.alertVolume}
+            onChange={event => app.updateSettings({ alertVolume: Number(event.target.value) })} aria-label="Alert volume" />
+        </label>
+        <label className="row">
+          <input type="checkbox" checked={app.store.settings.muted} onChange={event => app.updateSettings({ muted: event.target.checked })} />
+          <span>Mute Farfield chimes</span>
+        </label>
+        <button className="btn" type="button" onClick={() => void app.testChime(app.session.profile.chimeTone)} disabled={app.store.settings.muted || app.store.settings.alertVolume === 0}>Test alert chime</button>
+        <p className="muted">100% is Farfield’s normalized app-level maximum; system volume and notification sound settings remain yours.</p>
         <label className="field">
           <span>Do Not Disturb policy</span>
           <select
@@ -686,10 +732,15 @@ async function openMiniTimer(app: ReturnType<typeof useFarfield>) {
 
 export default function App() {
   const app = useFarfield()
+  const shield = useBreakShield({
+    enabled: app.store.settings.breakShieldEnabled, eligible: app.shieldEligible,
+    breakKey: app.shieldKey, phase: app.shieldPhase, remainingMs: app.remaining,
+    contextTrusted: app.shieldContextTrusted, nonBreakObserved: app.shieldNonBreakObserved,
+  })
 
   return (
     <div className="app-shell">
-      <header className="topbar">
+      <header className="topbar" inert={shield.active || undefined}>
         <div className="wordmark">Farfield</div>
         <nav className="nav">
           {([
@@ -711,13 +762,13 @@ export default function App() {
           </button>
         </nav>
       </header>
-      <main className="main">
+      <main className="main" inert={shield.active || undefined}>
         {app.view === 'focus' && <FocusView app={app} />}
         {app.view === 'profiles' && <ProfilesView app={app} />}
         {app.view === 'log' && <LogView app={app} />}
         {app.view === 'platform' && <PlatformView app={app} />}
       </main>
-      {app.view === 'focus' && <BreakSurface app={app} />}
+      {shield.active ? <BreakShieldSurface shield={shield} /> : app.view === 'focus' && <BreakSurface app={app} gentleOnly={app.store.settings.breakShieldEnabled} />}
       {app.pendingPairing && <PairingConfirm app={app} />}
     </div>
   )

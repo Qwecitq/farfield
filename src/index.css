@@ -619,3 +619,25 @@ html[data-theme='dark'] .btn.primary {
     padding-top: 1.5rem;
   }
 }
+
+/* Device-local, opt-in break shield. No fullscreen API or system lock. */
+.break-shield {
+  z-index: 40;
+  background: var(--bg);
+  overflow-y: auto;
+}
+.break-shield .break-card { width: min(540px, 100%); }
+.shield-kicker {
+  text-transform: uppercase;
+  font-size: .8rem;
+  letter-spacing: .15em;
+  color: var(--muted);
+}
+.shield-countdown {
+  font-family: Newsreader, Georgia, serif;
+  font-size: clamp(3rem, 11vw, 6rem);
+  line-height: 1.1;
+  margin: 1rem 0 1.5rem;
+}
+.shield-override { min-height: 44px; margin: 1rem 0 .25rem; }
+.shield-override:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }

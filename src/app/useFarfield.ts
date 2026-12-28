@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { installAudioUnlock, playChime, unlockAudio } from '../audio/chime.ts'
+import { installAudioUnlock, playChime, stopChime, unlockAudio } from '../audio/chime.ts'
+import { breakIdentity, freshSharedBreak, freshSharedSnapshot, shieldPhase } from '../core/breakShield.ts'
 import { decideBreakEndAlert, planBreakEndAlert } from '../core/breakEnd.ts'
 import { DeviceLeaseCoordinator } from '../core/coordinator.ts'
 import { decideAlert } from '../core/dnd.ts'
@@ -14,6 +15,7 @@ import {
   loadStore,
   persistProfiles,
   saveStore,
+  sanitizeAlertVolume,
   withActiveSession,
 } from '../core/persistence.ts'
 import { findProfile } from '../core/profiles.ts'
@@ -59,6 +61,7 @@ import type {
   Theme,
 } from '../core/types.ts'
 import { createPlatform } from '../platform/createPlatform.ts'
+import { DESKTOP_RELAY_URL, nativeShieldBridge } from '../platform/shieldBridge.ts'
 import { WebDesktopBridge } from '../platform/desktopBridge.ts'
 import { appBasePath, serviceWorkerUrl } from '../platform/appPaths.ts'
 import {
@@ -111,6 +114,9 @@ interface RoomConnection {
   pending: boolean
   requestEpoch: number
   expectsTimer: boolean
+  lastObservedAt: number | null
+  observedBreakKey: string | null
+  observedPhase: SessionState['phase'] | null
 }
 const timerStatusText: Record<RoomSyncStatus, string> = {
   unpaired: '',
@@ -145,13 +151,22 @@ export function useFarfield() {
   const [relayOk, setRelayOk] = useState(false)
   const [relayBuiltIn, setRelayBuiltIn] = useState(false)
   const [relayDefault, setRelayDefault] = useState(false)
-  const [activeRelayUrl, setActiveRelayUrl] = useState(store.settings.relayUrl)
+  const desktopShell = Boolean(nativeShieldBridge())
+  const savedRelayForRuntime = desktopShell ? DESKTOP_RELAY_URL : store.settings.relayUrl
+  const [activeRelayUrl, setActiveRelayUrl] = useState(savedRelayForRuntime)
   const [statusNote, setStatusNote] = useState<string | null>(null)
   const [installHint, setInstallHint] = useState(false)
   const [presenting, setPresenting] = useState(false)
   const [debugMode, setDebugMode] = useState(false)
   const [pendingPairing, setPendingPairing] = useState<PendingPairing | null>(null)
   const [pipSupported, setPipSupported] = useState(false)
+  const [networkOnline, setNetworkOnline] = useState(() => navigator.onLine)
+  useEffect(() => {
+    const update = () => setNetworkOnline(navigator.onLine)
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
+  }, [])
   const [roomSyncStatus, setRoomSyncStatus] = useState<RoomSyncStatus>('unpaired')
   const [roomSyncMessage, setRoomSyncMessage] = useState('')
   const [roomActionNotice, setRoomActionNotice] = useState('')
@@ -162,8 +177,8 @@ export function useFarfield() {
   const retryRoom = useRef<{relayUrl:string;roomId:string;roomToken:string}|null>(null)
   useEffect(() => () => pairingAttempt.current?.abort(), [])
 
-  const configuredRelay = (store.settings.relayUrl.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
-  const boundRelay = (store.settings.roomRelayUrl || configuredRelay).replace(/\/$/, '')
+  const configuredRelay = (savedRelayForRuntime.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
+  const boundRelay = (store.settings.roomRelayUrl || (desktopShell && store.settings.relayUrl.trim() ? store.settings.relayUrl.trim() : configuredRelay)).replace(/\/$/, '')
   const pairedRelayUrl = activeRelayUrl.replace(/\/$/, '') === configuredRelay && configuredRelay === boundRelay ? boundRelay : ''
   const relayAuth = {
     relayUrl: pairedRelayUrl,
@@ -209,6 +224,14 @@ export function useFarfield() {
   }, [])
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
+    if ('muted' in patch || 'alertVolume' in patch) {
+      // Audio decisions after an awaited relay claim must see immediate local mute/volume.
+      settingsRef.current = { ...settingsRef.current,
+        muted: patch.muted ?? settingsRef.current.muted,
+        alertVolume: 'alertVolume' in patch ? sanitizeAlertVolume(patch.alertVolume) : settingsRef.current.alertVolume,
+      }
+      if (settingsRef.current.muted || settingsRef.current.alertVolume === 0) stopChime()
+    }
     if ('relayUrl' in patch || 'roomId' in patch || 'roomToken' in patch || 'roomRelayUrl' in patch) {
       pairingAttempt.current?.abort()
       retryRoom.current = null
@@ -218,7 +241,10 @@ export function useFarfield() {
       const legacyBoundRelay = previous.roomId && previous.roomToken && !previous.roomRelayUrl
         ? (previous.relayUrl.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
         : previous.roomRelayUrl
-      const next = { ...current, settings: { ...previous, roomRelayUrl: legacyBoundRelay, ...patch } }
+      const next = { ...current, settings: { ...previous, roomRelayUrl: legacyBoundRelay, ...patch,
+        alertVolume: 'alertVolume' in patch ? sanitizeAlertVolume(patch.alertVolume) : previous.alertVolume,
+        breakShieldEnabled: 'breakShieldEnabled' in patch ? patch.breakShieldEnabled === true : previous.breakShieldEnabled,
+      } }
       saveStore(withActiveSession(next, sessionRef.current.phase === 'idle' ? null : sessionRef.current))
       return next
     })
@@ -247,10 +273,16 @@ export function useFarfield() {
     const offsetChanged = Math.abs(observation.offsetMs - connection.offsetMs) >= 1000
     connection.revision = revision
     if (changed || offsetChanged) connection.offsetMs = observation.offsetMs
-    if (incoming && (changed || offsetChanged)) {
-      const next = materializeRoomSession(incoming, connection.offsetMs, sessionRef.current, Date.now())
-      sessionRef.current = next
-      setSession(next)
+    // Derive the current break from a fresh canonical snapshot even when its
+    // revision is unchanged (the authoritative deadline can advance locally).
+    const observedAt = Date.now()
+    const observed = incoming ? materializeRoomSession(incoming, connection.offsetMs, sessionRef.current, observedAt) : null
+    connection.lastObservedAt = observedAt
+    connection.observedPhase = observed?.phase ?? null
+    connection.observedBreakKey = observed && shieldPhase(observed) ? breakIdentity(observed, connection.offsetMs) : null
+    if (observed && (changed || offsetChanged)) {
+      sessionRef.current = observed
+      setSession(observed)
     }
     updateRoomStatus(connection, 'synced', incoming ? timerStatusText.synced : 'Room connected. Start or change a timer to initialize shared timing.')
   }, [updateRoomStatus, connectionMatches])
@@ -286,6 +318,7 @@ export function useFarfield() {
       client: new RoomTimerClient(auth),
       status: 'connecting', revision: null, offsetMs: 0, pending: false, requestEpoch: 0,
       expectsTimer: store.settings.roomTimerProtocol === 1 || auth.relayUrl === 'https://farfield-relay.qwecitq.workers.dev',
+      lastObservedAt: null, observedBreakKey: null, observedPhase: null,
     }
     roomConnection.current = connection
     updateRoomStatus(connection, 'connecting')
@@ -479,7 +512,7 @@ export function useFarfield() {
       dndActive: simulationRef.current.dndActive,
       presentationActive: presentingRef.current || simulationRef.current.presentationActive,
       presentationPolicy: settingsRef.current.presentationPolicy,
-      muted: settingsRef.current.muted,
+      muted: settingsRef.current.muted || settingsRef.current.alertVolume === 0,
       chimeEnabled: state.profile.chimeEnabled,
       notificationsEnabled: settingsRef.current.notificationsEnabled && state.profile.notificationsEnabled,
       permissionGranted: permission === 'granted',
@@ -500,7 +533,7 @@ export function useFarfield() {
       }
       if (!claimed || !isCurrent()) return
     }
-    if (decision.playChime) await playChime(state.profile.chimeTone, 'break-start')
+    if (decision.playChime && !settingsRef.current.muted) await playChime(state.profile.chimeTone, 'break-start', settingsRef.current.alertVolume)
     if (decision.showOsNotification && isCurrent()) {
       await platformRef.current.notifications.showImmediate({
         id: `farfield-${state.currentBreakKind ?? 'micro'}`,
@@ -549,12 +582,14 @@ export function useFarfield() {
       window.history.replaceState({}, '', window.location.pathname + (query ? '?' + query : ''))
       notificationAction(action, alert)
     }
-    void resolveRelayUrl(settingsRef.current.relayUrl, window.location.origin).then((resolved) => {
+    void resolveRelayUrl(nativeShieldBridge() ? DESKTOP_RELAY_URL : settingsRef.current.relayUrl, window.location.origin).then((resolved) => {
       setActiveRelayUrl(resolved.relayUrl)
       setRelayBuiltIn(resolved.builtIn)
       setRelayDefault(resolved.defaultRelay)
       setRelayOk(resolved.ok)
-      setPendingPairing(pendingPairingFromSearch(window.location.search, resolved.relayUrl || settingsRef.current.relayUrl))
+      const candidate = pendingPairingFromSearch(window.location.search, resolved.relayUrl || settingsRef.current.relayUrl)
+      setPendingPairing(nativeShieldBridge() && candidate?.status === 'confirm' && candidate.relay.replace(/\/$/, '') !== DESKTOP_RELAY_URL
+        ? { status: 'invalid', error: 'The desktop app uses only Farfield’s public relay. Join custom-relay rooms in the web app.' } : candidate)
     })
     const standalone = window.matchMedia('(display-mode: standalone)').matches
     const ios = /iPhone|iPad|iPod/i.test(navigator.userAgent)
@@ -587,7 +622,7 @@ export function useFarfield() {
       dndActive: simulationRef.current.dndActive,
       presentationActive: presentingRef.current || simulationRef.current.presentationActive,
       presentationPolicy: settingsRef.current.presentationPolicy,
-      muted: settingsRef.current.muted,
+      muted: settingsRef.current.muted || settingsRef.current.alertVolume === 0,
       chimeEnabled: next.profile.chimeEnabled,
       notificationsEnabled: settingsRef.current.notificationsEnabled && next.profile.notificationsEnabled,
       permissionGranted: permission === 'granted',
@@ -611,7 +646,7 @@ export function useFarfield() {
         sessionId: previous.sessionId, kind: plan.event.kind, cue: 'return', eventAt: Math.round(plan.event.endedAt - connection.offsetMs) })
       if (!claimed || !isCurrent()) return
     }
-    if (plan.playChime) await playChime(next.profile.chimeTone, 'break-end')
+    if (plan.playChime && !settingsRef.current.muted) await playChime(next.profile.chimeTone, 'break-end', settingsRef.current.alertVolume)
     if (plan.notification && isCurrent()) await platformRef.current.notifications.showImmediate(plan.notification)
   }, [managedTimer, connectionMatches])
 
@@ -835,7 +870,7 @@ export function useFarfield() {
 
   useEffect(() => {
     let cancelled = false
-    void resolveRelayUrl(store.settings.relayUrl, window.location.origin).then((resolved) => {
+    void resolveRelayUrl(savedRelayForRuntime, window.location.origin).then((resolved) => {
       if (cancelled) return
       setActiveRelayUrl(resolved.relayUrl)
       setRelayBuiltIn(resolved.builtIn)
@@ -845,7 +880,7 @@ export function useFarfield() {
     return () => {
       cancelled = true
     }
-  }, [store.settings.relayUrl])
+  }, [savedRelayForRuntime])
 
   useEffect(() => {
     const at = Date.now()
@@ -951,8 +986,9 @@ export function useFarfield() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || document.querySelector('[data-farfield-break-shield]')) return
       const target = event.target as HTMLElement | null
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return
+      if (target?.closest('input,textarea,select,button,a,[contenteditable="true"]')) return
       if (event.code === 'Space') {
         event.preventDefault()
         void toggle()
@@ -968,6 +1004,26 @@ export function useFarfield() {
   }, [reset, toggle, updateSettings, changeTimer])
 
   const remaining = remainingForDisplay(session, now)
+  const conn = roomConnection.current
+  const paired = Boolean(store.settings.roomId && store.settings.roomToken)
+  const shieldKey = breakIdentity(session, paired ? conn?.offsetMs ?? 0 : 0)
+  const snapshotTrust = {
+    matched: connectionMatches(conn), synced: roomSyncStatus === 'synced' && conn?.status === 'synced',
+    pending: conn?.pending ?? true, online: networkOnline, observedAt: conn?.lastObservedAt ?? null,
+    now: Date.now(),
+  }
+  // A native device must see an actual trusted focus/idle state (or explicit
+  // local re-enable) before it may shield a new break after startup/reconnect.
+  const shieldContextTrusted = (!paired || freshSharedSnapshot({ ...snapshotTrust, pending: false })) &&
+    !presenting && !simulation.presentationActive && !simulation.suspended && !simulation.sleeping && !pendingPairing
+  const shieldNonBreakObserved = shieldContextTrusted && (session.phase === 'idle' || session.phase === 'focus') &&
+    (!paired || (freshSharedSnapshot(snapshotTrust) && conn?.observedPhase === session.phase))
+  const shieldTrusted = !paired || freshSharedBreak({ ...snapshotTrust,
+    observedKey: conn?.observedBreakKey ?? null, currentKey: shieldKey,
+  })
+  const shieldEligible = shieldTrusted && !presenting && !simulation.presentationActive &&
+    !simulation.suspended && !simulation.sleeping && !pendingPairing &&
+    shieldPhase(session) !== null && session.clock.runningSince !== null
   const desktop = platformRef.current.desktop
   if (desktop instanceof WebDesktopBridge) {
     desktop.simulate({
@@ -983,6 +1039,7 @@ export function useFarfield() {
     session,
     now,
     remaining,
+    shieldKey, shieldEligible, shieldPhase: shieldPhase(session), shieldContextTrusted, shieldNonBreakObserved, desktopShell,
     view,
     setView,
     simulation,
@@ -1019,7 +1076,7 @@ export function useFarfield() {
     },
     testChime: async (tone: Profile['chimeTone']) => {
       await unlockAudio()
-      await playChime(tone, 'break-start')
+      if (!settingsRef.current.muted) await playChime(tone, 'break-start', settingsRef.current.alertVolume)
     },
     setTask: (label: string) => setSession((current) => setTaskLabel(current, label)),
     selectProfile,
@@ -1038,7 +1095,7 @@ export function useFarfield() {
       }),
     refreshHealth: () => platformRef.current.getPermissionHealth().then(setHealth),
     checkRelay: async (relayUrl: string) => {
-      const target = relayUrl.trim() || activeRelayRef.current || configuredDefaultRelayUrl() || window.location.origin
+      const target = desktopShell ? DESKTOP_RELAY_URL : relayUrl.trim() || activeRelayRef.current || configuredDefaultRelayUrl() || window.location.origin
       const result = await fetchRelayHealth(target)
       if (!relayUrl.trim() || target === activeRelayRef.current) setRelayOk(result.ok)
       return result
@@ -1049,9 +1106,9 @@ export function useFarfield() {
       pairingAttempt.current = attempt
       const empty = {roomId:'',roomToken:''}
       try {
-        const resolved = await resolveRelayUrl(store.settings.relayUrl, window.location.origin, undefined, attempt.signal)
+        const resolved = await resolveRelayUrl(savedRelayForRuntime, window.location.origin, undefined, attempt.signal)
         if (attempt.signal.aborted) return empty
-        const sameRelay = !store.settings.roomRelayUrl || store.settings.roomRelayUrl === resolved.relayUrl
+        const sameRelay = (!store.settings.roomId && !store.settings.roomToken) || boundRelay === resolved.relayUrl
         const previousAttempt = retryRoom.current?.relayUrl === resolved.relayUrl ? retryRoom.current : null
         const roomId = (sameRelay && store.settings.roomId) || previousAttempt?.roomId || `room_${randomToken(8)}`
         const roomToken = (sameRelay && store.settings.roomToken) || previousAttempt?.roomToken || randomToken(24)
@@ -1101,7 +1158,11 @@ export function useFarfield() {
       pairingAttempt.current=attempt
       retryRoom.current=null
       try {
-        const nextRelay = relayUrl || activeRelayRef.current || store.settings.relayUrl
+        const nextRelay = relayUrl || activeRelayRef.current || savedRelayForRuntime
+        if (desktopShell && nextRelay.replace(/\/$/, '') !== DESKTOP_RELAY_URL) {
+          setRoomSyncMessage('Desktop uses only Farfield’s public relay. Join this custom-relay room in the web app.')
+          return
+        }
         if (!nextRelay || !await registerRoom({ relayUrl: nextRelay, roomId, roomToken },attempt.signal)) {
           if(attempt.signal.aborted) return
           setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
@@ -1120,6 +1181,10 @@ export function useFarfield() {
       pairingAttempt.current=attempt
       try {
         const nextRelay = pendingPairing.relay
+        if (desktopShell && nextRelay.replace(/\/$/, '') !== DESKTOP_RELAY_URL) {
+          setRoomSyncMessage('Desktop uses only Farfield’s public relay. Join this custom-relay room in the web app.')
+          return
+        }
         if (!nextRelay || !await registerRoom({
           relayUrl: nextRelay, roomId: pendingPairing.roomId, roomToken: pendingPairing.token,
         },attempt.signal)) {

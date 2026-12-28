@@ -155,3 +155,13 @@ a new room rather than sending the old room credentials to another host.
 See [Farfield desktop](desktop/README.md) for free portable macOS and Windows
 builds, the optional device-local Break Shield, checksums and installation
 limitations. The browser app remains available with no native installation.
+
+### Optional break shield and alert volume
+
+Open **Background → Focus and idle** and turn on **Use optional break shield on this device**. It is off by default; your existing workflow's normal reminders still work when it is off. While an active Look Away (micro break) or Walk Away (macro break) is running, the optional shield covers Farfield's own page. A regular web/PWA page cannot cover other tabs/apps or lock the operating system. When using the desktop companion, the same device-local option requests its native display shield.
+
+The shield releases automatically or immediately with **Ctrl+Delete** (Ctrl+Backspace on keyboards reporting Backspace), **Esc**, or **Dismiss shield now**. Dismissing never completes, pauses or resets the shared break. A manual override remains effective for the current break. A paused, stale/offline paired room, presentation, device sleep, invalid remaining time or closed/reloaded shield fails open. A shield cannot extend a previously issued local deadline; Look Away is limited to 60 seconds and Walk Away to 15 minutes. A paired device needs a recent verified shared break before activating it. Native companion heartbeats are local and never write the room timer. The desktop app waits for trusted focus/idle before arming a new episode after startup/reconnect, unless you explicitly re-enable it locally; retired episode identities persist in the isolated desktop profile. If its local safety ledger cannot be persisted, shielding fails open.
+
+The same settings include **Alert volume** (0–100%, default 100% of Farfield's normalized app-level chime ceiling), **Mute Farfield chimes**, and an audible preview. The system volume and operating-system notification sound settings are not changed. Existing profile-level chime and notification preferences are respected; mute and zero volume silence app chimes. This does not bypass OS DND or browser audio permissions.
+
+The native companion uses the built-in public HTTPS relay only; custom relay rooms may still be used in the web app. The optional native bridge exposes only the validated shield request and override event, not arbitrary commands or relay secrets.
