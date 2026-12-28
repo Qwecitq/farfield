@@ -3,7 +3,7 @@ import type { SessionState } from './types.ts'
 export type ShieldPhase = 'lookAway' | 'walkAway'
 export type ShieldRequest =
   | { active: false }
-  | { active: true; durationMs: number; phase: ShieldPhase }
+  | { active: true; durationMs: number; phase: ShieldPhase; breakId: string; generation: number }
 
 // A break override is device-local and never an instruction to the shared timer.
 export function breakIdentity(state: SessionState, offsetMs = 0): string | null {

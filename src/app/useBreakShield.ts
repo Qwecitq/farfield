@@ -4,19 +4,38 @@ import { nativeShieldBridge, sendShieldRequest } from '../platform/shieldBridge.
 
 const OVERRIDE_KEY = 'farfield.break-shield.override.v1'
 const ARMED_KEY = 'farfield.break-shield.armed.v1'
+const GENERATION_KEY = 'farfield.break-shield.generation.v1'
 function readOverride(): string | null {
   try { return sessionStorage.getItem(OVERRIDE_KEY) } catch { return null }
 }
-function readArmed(): string | null {
-  try { return sessionStorage.getItem(ARMED_KEY) } catch { return null }
+function readSeen(): Set<string> {
+  try {
+    const value = sessionStorage.getItem(ARMED_KEY)
+    if (!value) return new Set()
+    try {
+      const values: unknown = JSON.parse(value)
+      return new Set(Array.isArray(values) ? values.filter((x): x is string => typeof x === 'string' && x.length <= 256).slice(-64) : [])
+    } catch { return new Set([value]) }
+  } catch { return new Set() }
 }
-function saveArmed(key: string): void {
-  try { sessionStorage.setItem(ARMED_KEY, key) } catch { /* fail-open behavior in current instance remains */ }
+function allocateNativeGeneration(key: string, seen: Set<string>): number | null {
+  // Persist both seen break identities and a monotonic local generation before
+  // requesting a native overlay. If persistence fails, only web UI may shield.
+  try {
+    if (!key || key.length > 256) return null
+    sessionStorage.setItem(ARMED_KEY, JSON.stringify([...seen].slice(-64)))
+    const raw = sessionStorage.getItem(GENERATION_KEY)
+    const previous = raw == null ? 0 : Number(raw)
+    if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER) return null
+    const next = previous + 1
+    sessionStorage.setItem(GENERATION_KEY, String(next))
+    return next
+  } catch { return null }
 }
 function saveOverride(key: string): void {
   try { sessionStorage.setItem(OVERRIDE_KEY, key) } catch { /* local memory remains authoritative */ }
 }
-interface Gate { key: string; deadline: number; released: boolean }
+interface Gate { key: string; deadline: number; released: boolean; generation: number | null }
 
 // This component is an optional local display overlay, never a timer mutation.
 // A monotonic deadline and a native short watchdog make time/relay failures
@@ -28,7 +47,7 @@ export function useBreakShield(input: {
   const { enabled, eligible, breakKey, phase, remainingMs } = input
   const [gate, setGate] = useState<Gate | null>(null)
   const [overrideKey, setOverrideKey] = useState<string | null>(readOverride)
-  const [priorArmedKey] = useState<string | null>(readArmed)
+  const [seen] = useState(readSeen)
   const releasedImmediately = useRef<string | null>(null)
   const latest = useRef(input)
   latest.current = input
@@ -42,7 +61,8 @@ export function useBreakShield(input: {
     else shortest.current.deadline = Math.min(shortest.current.deadline, candidate)
   }
   const currentOverride = overrideKey === breakKey
-  const allowed = enabled && eligible && !!breakKey && !!phase && !currentOverride && priorArmedKey !== breakKey && remainingMs > 0
+  const previouslySeen = !!breakKey && seen.has(breakKey) && gate?.key !== breakKey
+  const allowed = enabled && eligible && !!breakKey && !!phase && !currentOverride && !previouslySeen && remainingMs > 0
   // A lost/paused/disabled existing break is fail-open for that episode.
   useEffect(() => {
     if (!breakKey) return
@@ -52,12 +72,14 @@ export function useBreakShield(input: {
     }
     if (gate?.key !== breakKey) {
       const duration = boundedShieldDuration(phase!, remainingMs)
-      if (duration > 0) {
-        saveArmed(breakKey) // A reload of the same break releases instead of relocking.
-        setGate({ key: breakKey, deadline: performance.now() + duration, released: false })
+      if (duration > 0 && !seen.has(breakKey)) {
+        // Re-entering an old or reloaded episode cannot lock this display.
+        seen.add(breakKey)
+        const generation = allocateNativeGeneration(breakKey, seen)
+        setGate({ key: breakKey, deadline: performance.now() + duration, released: false, generation })
       }
     }
-  }, [allowed, breakKey, phase, remainingMs, gate])
+  }, [allowed, breakKey, phase, remainingMs, gate, seen])
 
   const shieldRemaining = gate?.key === breakKey && !gate.released
     ? Math.max(0, Math.min(remainingMs, (shortest.current?.deadline ?? gate.deadline) - performance.now())) : 0
@@ -88,7 +110,7 @@ export function useBreakShield(input: {
         sendShieldRequest({ active: false }); return
       }
       const durationMs = boundedShieldDuration(phase, Math.min(s.remainingMs, (shortest.current?.key === breakKey ? shortest.current.deadline : g.deadline) - performance.now()))
-      if (durationMs > 0) sendShieldRequest({ active: true, phase, durationMs })
+      if (durationMs > 0 && g.generation !== null) sendShieldRequest({ active: true, phase, durationMs, breakId: breakKey, generation: g.generation })
       else sendShieldRequest({ active: false })
     }
     heartbeat()

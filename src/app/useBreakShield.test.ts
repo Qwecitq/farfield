@@ -38,13 +38,19 @@ describe('opt-in local display shield', () => {
     expect(h.result.current.active).toBe(false)
     h.rerender({ ...base, remainingMs: 15000 })
     expect(h.result.current.active).toBe(false)
+    const first = requests.find(r => r.active)!
     h.rerender({ ...base, breakKey: 'second' })
     expect(h.result.current.active).toBe(true)
+    const second = requests.findLast(r => r.active)!
+    expect(second.breakId).toBe('second')
+    expect(second.generation).toBeGreaterThan(first.generation)
     act(() => nativeOverride?.())
     expect(h.result.current.active).toBe(false)
     h.rerender({ ...base, breakKey: 'third' })
     expect(h.result.current.active).toBe(true)
     act(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true })))
+    expect(h.result.current.active).toBe(false)
+    h.rerender(base) // A late old episode cannot reactivate a retired identity.
     expect(h.result.current.active).toBe(false)
     h.unmount()
   })
@@ -61,7 +67,11 @@ describe('opt-in local display shield', () => {
     h.rerender({ ...base, remainingMs: 1000 })
     const active = requests.filter(r => r.active)
     expect(active.length).toBeGreaterThan(1)
-    for (let i=1;i<active.length;i++) expect(active[i]!.durationMs).toBeLessThanOrEqual(active[i-1]!.durationMs)
+    for (let i=1;i<active.length;i++) {
+      expect(active[i]!.durationMs).toBeLessThanOrEqual(active[i-1]!.durationMs)
+      expect(active[i]!.breakId).toBe(active[0]!.breakId)
+      expect(active[i]!.generation).toBe(active[0]!.generation)
+    }
     act(() => vi.advanceTimersByTime(1000))
     h.rerender({ ...base, remainingMs: 0 })
     expect(h.result.current.active).toBe(false)
@@ -69,5 +79,19 @@ describe('opt-in local display shield', () => {
     const reload = renderHook(() => useBreakShield(base))
     expect(reload.result.current.active).toBe(false)
     reload.unmount()
+    const newEpisode=renderHook(()=>useBreakShield({...base,breakKey:'new-after-reload'}))
+    expect(newEpisode.result.current.active).toBe(true)
+    expect(requests.findLast(r=>r.active)!.generation).toBeGreaterThan(active[0]!.generation)
+    newEpisode.unmount()
   })
+  it('storage failure leaves the native shield fail-open', () => {
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('unavailable') })
+    try {
+      const h = renderHook(() => useBreakShield(base))
+      expect(h.result.current.active).toBe(true) // optional web overlay is still safe
+      expect(requests.some(r=>r.active)).toBe(false)
+      h.unmount()
+    } finally { spy.mockRestore() }
+  })
+
 })
