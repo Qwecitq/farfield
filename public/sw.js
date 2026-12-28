@@ -1,4 +1,4 @@
-const CACHE = 'farfield-shell-v9'
+const CACHE = 'farfield-shell-v10'
 
 function scopeUrl(path = './') {
   return new URL(path, self.registration.scope).href

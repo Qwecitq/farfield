@@ -50,8 +50,9 @@ feature where supported.
 
 Enable Break Shield on the desktop device in Farfield settings. The setting
 defaults off and is not shared with paired devices. During a trusted active
-look-away or walk-away break, Farfield can visually cover each connected display's full bounds, including
-the ordinary menu bar, Dock or taskbar where supported on macOS and Windows.
+look-away or walk-away break, Farfield can visually cover each connected
+display's full bounds, including the ordinary menu bar, Dock or taskbar where
+supported on macOS and Windows.
 If that full-display coverage is unavailable, Farfield safely falls back to
 the work-area overlay or releases it. This is **not an operating-system lock
 or freeze**: task switching, secure OS controls, and force-quit remain
@@ -78,8 +79,10 @@ After a fault/override, new requests also cannot reopen it within the former
 bounded local deadline. OS-specific fullscreen spaces
 may behave differently; normal OS recovery controls remain active.
 
-Alert volume is set to maximum *within the app*; OS volume, mute and DND remain
-under the user's control. Farfield does not run automatically on startup or
+Farfield uses a more noticeable pulsing chime at maximum *app-level* volume
+without clipping. Very low system volume, muted audio or small speakers may
+still make it difficult to hear; OS volume, mute and DND remain under the
+user's control. Farfield does not run automatically on startup or
 remain permanently active after quit. A desktop window must remain open for
 the native overlay and continued timer operation.
 
@@ -124,7 +127,7 @@ The test uses a temporary user profile and does not create a room, display a
 shield or floating timer, modify system settings, read the user's browser, or
 upload any data. It checks the packaged-app origin and secure bridge, verifies
 the hidden real mini window's authoritative display, single-window behavior,
-stale state and close control, exercises the work-area refit on a hidden
+stale state and close control, exercises full-display geometry and unchanged-display refit on a hidden
 window, verifies no Node.js in the renderer, and performs a read-only relay
 health request. Unit tests verify a full simulated healthy 20-second break
 across ordinary visibility changes; legitimate pause, emergency override and
