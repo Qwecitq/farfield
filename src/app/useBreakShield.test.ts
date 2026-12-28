@@ -25,7 +25,7 @@ describe('opt-in local display shield', () => {
     expect(requests.some(r => r.active && r.phase === 'lookAway' && r.durationMs <= 20000)).toBe(true)
     h.rerender({ ...base, eligible: false })
     expect(h.result.current.active).toBe(false)
-    expect(requests.at(-1)).toEqual({ active: false })
+    expect(requests.at(-1)).toMatchObject({ active: false, breakId:base.breakKey, generation:1 })
     // A stale/offline break cannot unexpectedly relock after safety release.
     h.rerender(base)
     expect(h.result.current.active).toBe(false)

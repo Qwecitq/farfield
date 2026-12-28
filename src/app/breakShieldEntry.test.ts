@@ -34,6 +34,6 @@ describe('actual Farfield interface with optional break shield',()=>{
   expect(screen.getByText(/Look 20 feet away/)).toBeTruthy()
   expect(loadStore().activeSession?.phase).toBe('micro_break')
   expect(loadStore().activeSession?.sessionId).toBe(before?.sessionId)
-  expect(sent.at(-1)).toEqual({active:false})
+  expect(sent.at(-1)).toMatchObject({active:false,breakId:expect.any(String),generation:expect.any(Number)})
  })
 })

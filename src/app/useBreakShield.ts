@@ -36,6 +36,10 @@ function saveOverride(key: string): void {
   try { sessionStorage.setItem(OVERRIDE_KEY, key) } catch { /* local memory remains authoritative */ }
 }
 interface Gate { key: string; deadline: number; released: boolean; generation: number | null }
+function releaseNative(key: string | null, generation: number | null): void {
+  // Name the retired instance even if no active heartbeat arrived yet.
+  sendShieldRequest(key && generation !== null ? { active: false, breakId: key, generation } : { active: false })
+}
 
 // This component is an optional local display overlay, never a timer mutation.
 // A monotonic deadline and a native short watchdog make time/relay failures
@@ -94,7 +98,8 @@ export function useBreakShield(input: {
       setGate(prev => prev?.key === key ? { ...prev, released: true } : prev)
     }
     // No relay call, no pause/reset/complete/snooze; only release this display.
-    sendShieldRequest({ active: false })
+    const current = gateRef.current
+    releaseNative(current?.key ?? null, current?.generation ?? null)
   }, [])
 
   useEffect(() => {
@@ -104,18 +109,20 @@ export function useBreakShield(input: {
 
   useEffect(() => {
     if (!active || !phase || !breakKey) return
+    const generation = gateRef.current?.generation ?? null
+    const release = () => releaseNative(breakKey, generation)
     const heartbeat = () => {
       const s = latest.current; const g = gateRef.current
       if (releasedImmediately.current === breakKey || !s.enabled || !s.eligible || s.breakKey !== breakKey || !g || g.released || g.key !== breakKey || s.phase !== phase) {
-        sendShieldRequest({ active: false }); return
+        release(); return
       }
       const durationMs = boundedShieldDuration(phase, Math.min(s.remainingMs, (shortest.current?.key === breakKey ? shortest.current.deadline : g.deadline) - performance.now()))
       if (durationMs > 0 && g.generation !== null) sendShieldRequest({ active: true, phase, durationMs, breakId: breakKey, generation: g.generation })
-      else sendShieldRequest({ active: false })
+      else release()
     }
     heartbeat()
     const interval = window.setInterval(heartbeat, 1000)
-    return () => { window.clearInterval(interval); sendShieldRequest({ active: false }) }
+    return () => { window.clearInterval(interval); release() }
   }, [active, phase, breakKey])
 
   useEffect(() => {
