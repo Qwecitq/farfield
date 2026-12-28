@@ -25,7 +25,7 @@ app.setPath('userData',profile)
 app.disableHardwareAcceleration()
 if (process.platform === 'darwin') app.setActivationPolicy('accessory')
 let window, floating, refitWindow
-const timeout = setTimeout(() => { console.error('Desktop smoke timed out.'); app.exit(1) }, 30_000)
+const timeout = setTimeout(() => { console.error('Desktop smoke timed out.'); app.exit(1) }, 45_000)
 app.on('quit', () => { clearTimeout(timeout); try { fs.rmSync(profile,{recursive:true,force:true}) } catch {} })
 app.whenReady().then(async () => {
   const ses = await configureSession({partition:'persist:smoke',dist,getMainWindow:()=>window})
@@ -155,7 +155,45 @@ app.whenReady().then(async () => {
     refitWindow.isAlwaysOnTop() && !refitWindow.isVisible()
   const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[refitWindow,coverage]])}) && !refitWindow.isVisible()
   refitWindow.destroy();refitWindow=null
-  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenFullDisplayCoverage:fullCoverageOk,acceptedOverlayCoverage:coverage.coverage,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
-  if(!miniOk || !actualUiMirror || !fullCoverageOk || !refitOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
+  // Rehearse upgrading a prior native work-area opt-in in the isolated
+  // hidden profile only. The published app must never auto-enable full cover.
+  const legacy=await window.webContents.executeJavaScript(`(()=>{
+    const raw=JSON.parse(localStorage.getItem('farfield.v1'))
+    raw.settings.breakShieldEnabled=true
+    raw.settings.alertVolume=37
+    delete raw.settings.nativeShieldCoverageConsentVersion
+    delete raw.settings.nativeShieldNeedsReenable
+    localStorage.setItem('farfield.v1',JSON.stringify(raw))
+    return {deviceId:raw.device.deviceId,volume:raw.settings.alertVolume}
+  })()`)
+  await window.loadURL(APP_URL)
+  await waitFor(()=>window.webContents.executeJavaScript(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Review and re-enable Break Shield')`))
+  const migrated=await waitFor(async()=>{
+    const state=await window.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('farfield.v1'))`)
+    return !state.settings.breakShieldEnabled && state.settings.nativeShieldNeedsReenable ? state : false
+  })
+  if(!await click('Review and re-enable Break Shield'))throw Error('upgrade review button missing')
+  const checkbox=await window.webContents.executeJavaScript(`(()=>{
+    const label=[...document.querySelectorAll('label')].find(l=>l.textContent.includes('Use optional break shield on this device'))
+    const input=label?.querySelector('input[type=checkbox]')
+    if(!input||input.checked)return false
+    input.click();return true
+  })()`)
+  if(!checkbox)throw Error('old desktop shield was not disabled')
+  const enabled=await waitFor(async()=>{
+    const settings=await window.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('farfield.v1')).settings`)
+    return settings.breakShieldEnabled && settings.nativeShieldCoverageConsentVersion===1 && !settings.nativeShieldNeedsReenable
+  })
+  await window.loadURL(APP_URL)
+  const retainedConsent=await waitFor(()=>window.webContents.executeJavaScript(`(()=>{
+    const raw=JSON.parse(localStorage.getItem('farfield.v1'))
+    return !!document.getElementById('root').childNodes.length && raw.settings.breakShieldEnabled &&
+      raw.settings.nativeShieldCoverageConsentVersion===1 && !raw.settings.nativeShieldNeedsReenable &&
+      !document.body.textContent.includes('previous desktop shield was switched off')
+  })()`))
+  const migrationOk=enabled && retainedConsent && migrated.device.deviceId===legacy.deviceId &&
+    migrated.settings.alertVolume===legacy.volume && armed===1
+  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenFullDisplayCoverage:fullCoverageOk,nativeUpgradeRequiresReenable:migrationOk,acceptedOverlayCoverage:coverage.coverage,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  if(!miniOk || !actualUiMirror || !fullCoverageOk || !refitOk || !migrationOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(floating)floating.close(); if(refitWindow&&!refitWindow.isDestroyed())refitWindow.destroy(); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})

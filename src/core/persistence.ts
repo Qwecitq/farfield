@@ -18,6 +18,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   muted: false,
   alertVolume: 100,
   breakShieldEnabled: false,
+  nativeShieldCoverageConsentVersion: 0,
+  nativeShieldNeedsReenable: false,
   idleThresholdSec: 90,
   idlePolicy: 'pause',
   presentationPolicy: 'defer',
@@ -82,6 +84,18 @@ export function defaultStore(): PersistedStore {
   }
 }
 
+// v0.1.2 expands the optional native overlay from work area to full display.
+// Prior native opt-in is not permission to cover the Dock/taskbar.
+export const NATIVE_FULL_DISPLAY_CONSENT_VERSION = 1
+
+export function migrateNativeShieldConsent(store: PersistedStore, native: boolean): PersistedStore {
+  const settings = store.settings
+  if (!native || !settings.breakShieldEnabled ||
+      (settings.nativeShieldCoverageConsentVersion === NATIVE_FULL_DISPLAY_CONSENT_VERSION && !settings.nativeShieldNeedsReenable)) return store
+  return { ...store, settings: { ...settings, breakShieldEnabled: false,
+    nativeShieldCoverageConsentVersion: 0, nativeShieldNeedsReenable: true } }
+}
+
 export function sanitizeAlertVolume(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : 100
 }
@@ -95,7 +109,10 @@ export function loadStore(storage: Pick<Storage, 'getItem'> = localStorage): Per
     const split = splitProfiles(profiles)
     return {
       version: 1,
-      settings: { ...DEFAULT_SETTINGS, ...parsed.settings, alertVolume: sanitizeAlertVolume(parsed.settings?.alertVolume), breakShieldEnabled: parsed.settings?.breakShieldEnabled === true },
+      settings: { ...DEFAULT_SETTINGS, ...parsed.settings, alertVolume: sanitizeAlertVolume(parsed.settings?.alertVolume), breakShieldEnabled: parsed.settings?.breakShieldEnabled === true,
+        nativeShieldCoverageConsentVersion: parsed.settings?.nativeShieldCoverageConsentVersion === NATIVE_FULL_DISPLAY_CONSENT_VERSION ? NATIVE_FULL_DISPLAY_CONSENT_VERSION : 0,
+        nativeShieldNeedsReenable: parsed.settings?.nativeShieldNeedsReenable === true,
+      },
       profiles: split.builtins,
       customProfiles: split.custom,
       sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],

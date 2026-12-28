@@ -9,6 +9,7 @@ import { formatBreakCountdown, formatCountdown, formatDurationShort } from './co
 import { resolvePairingJoin } from './core/pairing.ts'
 import { appRootUrl } from './platform/appPaths.ts'
 import { isBreakPhase } from './core/session.ts'
+import { NATIVE_FULL_DISPLAY_CONSENT_VERSION } from './core/persistence.ts'
 import type { Profile, ReminderStyle } from './core/types.ts'
 
 function BreakSurface({
@@ -127,6 +128,9 @@ function FocusView({ app, floatSupported, openFloatTimer, floatError }: { app: R
       />
       <div className="countdown tabular">{formatCountdown(remaining)}</div>
       <div className="caption">{caption}</div>
+      {app.desktopShell && app.store.settings.nativeShieldNeedsReenable && (
+        <p className="muted" role="note">Break Shield now covers the full display, including normal system bars. Your previous desktop shield was switched off for this upgrade. <button type="button" className="text-btn" onClick={() => app.setView('platform')}>Review and re-enable Break Shield</button></p>
+      )}
       {app.store.settings.breakShieldEnabled && (session.profile.microDurationSec > 60 || session.profile.macroDurationMin > 15) && (
         <p className="muted" role="note">This preset includes a longer break than the shield safety limit (60 seconds Look Away or 15 minutes Walk Away). Your timer continues after the shield closes.</p>
       )}
@@ -593,9 +597,18 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
       <div className="card stack">
         <h2>Focus and idle</h2>
         <label className="row">
-          <input type="checkbox" checked={app.store.settings.breakShieldEnabled} onChange={event => app.updateSettings({ breakShieldEnabled: event.target.checked })} />
+          <input type="checkbox" checked={app.store.settings.breakShieldEnabled} onChange={event => {
+            const enabled = event.target.checked
+            app.updateSettings({ breakShieldEnabled: enabled, ...(app.desktopShell ? {
+              nativeShieldCoverageConsentVersion: enabled ? NATIVE_FULL_DISPLAY_CONSENT_VERSION : 0,
+              nativeShieldNeedsReenable: false,
+            } : {}) })
+          }} />
           <span>Use optional break shield on this device</span>
         </label>
+        {app.desktopShell && app.store.settings.nativeShieldNeedsReenable && (
+          <p className="muted" role="note">Full-display coverage is new. Your previous desktop shield setting has been turned off. Re-enable it above only if you want the entire display covered.</p>
+        )}
         <p className="muted">
           {nativeShieldBridge()
             ? 'The desktop app covers each full display, including the ordinary Dock or taskbar where supported, during Look Away and Walk Away. It releases automatically or immediately with Ctrl + Delete / Esc. Protected system screens and recovery controls remain available.'

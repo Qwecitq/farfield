@@ -27,6 +27,7 @@ describe('actual Farfield interface with optional break shield',()=>{
   stop.mockRestore()
   fireEvent.click(shield)
   expect(loadStore().settings.breakShieldEnabled).toBe(true)
+  expect(loadStore().settings.nativeShieldCoverageConsentVersion).toBe(1)
   expect(sent.some(x=>x.active)).toBe(false)
   fireEvent.click(screen.getByRole('button',{name:'Focus'}))
   fireEvent.click(screen.getByRole('button',{name:'Try the eye-rest cue'}))
@@ -73,6 +74,33 @@ describe('actual Farfield interface with optional break shield',()=>{
   expect(screen.getByText(/Your timer continues after the shield closes/)).toBeTruthy()
   fireEvent.click(screen.getByRole('button',{name:'Workflows'}))
   expect(screen.getByText(/A longer configured timer continues after the shield automatically closes/)).toBeTruthy()
+ })
+
+ it('requires old desktop shield users to read the full-display notice and explicitly re-enable',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}',{status:404})))
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  const old=defaultStore()
+  old.settings.breakShieldEnabled=true
+  old.settings.alertVolume=37
+  saveStore(old)
+  const sent:ShieldRequest[]=[]
+  window.farfieldDesktop={setBreakShield(r){sent.push(r)},onShieldOverride(){return ()=>{}}}
+  render(createElement(App))
+  expect(screen.getByRole('button',{name:'Review and re-enable Break Shield'})).toBeTruthy()
+  await waitFor(()=>expect(loadStore().settings.breakShieldEnabled).toBe(false))
+  expect(loadStore().settings.alertVolume).toBe(37)
+  expect(loadStore().settings.nativeShieldNeedsReenable).toBe(true)
+  expect(sent.some(x=>x.active)).toBe(false)
+  fireEvent.click(screen.getByRole('button',{name:'Review and re-enable Break Shield'}))
+  expect(screen.getByText(/Your previous desktop shield setting has been turned off/)).toBeTruthy()
+  const box=screen.getByRole('checkbox',{name:'Use optional break shield on this device'}) as HTMLInputElement
+  expect(box.checked).toBe(false)
+  fireEvent.click(box)
+  expect(loadStore().settings.breakShieldEnabled).toBe(true)
+  expect(loadStore().settings.nativeShieldCoverageConsentVersion).toBe(1)
+  expect(loadStore().settings.nativeShieldNeedsReenable).toBe(false)
+  expect(screen.queryByText(/Your previous desktop shield setting has been turned off/)).toBeNull()
  })
 
 })

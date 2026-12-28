@@ -49,7 +49,10 @@ feature where supported.
 ## Optional Break Shield
 
 Enable Break Shield on the desktop device in Farfield settings. The setting
-defaults off and is not shared with paired devices. During a trusted active
+defaults off and is not shared with paired devices. On upgrading from a prior
+work-area shield, the previous native shield setting is turned off once so
+you can review the new full-display coverage and explicitly re-enable it.
+All other timer settings and room pairing remain unchanged. During a trusted active
 look-away or walk-away break, Farfield can visually cover each connected
 display's full bounds, including the ordinary menu bar, Dock or taskbar where
 supported on macOS and Windows.

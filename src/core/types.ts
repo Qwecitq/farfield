@@ -106,6 +106,8 @@ export interface AppSettings {
   muted: boolean
   alertVolume: number
   breakShieldEnabled: boolean
+  nativeShieldCoverageConsentVersion: number
+  nativeShieldNeedsReenable: boolean
   idleThresholdSec: number
   idlePolicy: IdlePolicy
   presentationPolicy: PresentationPolicy

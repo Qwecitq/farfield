@@ -13,6 +13,7 @@ import {
   allProfiles,
   appendSession,
   loadStore,
+  migrateNativeShieldConsent,
   persistProfiles,
   saveStore,
   sanitizeAlertVolume,
@@ -127,7 +128,9 @@ const timerStatusText: Record<RoomSyncStatus, string> = {
 }
 
 export function useFarfield() {
-  const [store, setStore] = useState(() => loadStore())
+  // Apply the versioned native-only consent migration before any shield hook
+  // can see persisted settings. The ordinary browser preference is unchanged.
+  const [store, setStore] = useState(() => migrateNativeShieldConsent(loadStore(), Boolean(nativeShieldBridge())))
   const [session, setSession] = useState<SessionState>(() => {
     const loaded = loadStore()
     if (loaded.activeSession) return loaded.activeSession
@@ -242,10 +245,10 @@ export function useFarfield() {
       const legacyBoundRelay = previous.roomId && previous.roomToken && !previous.roomRelayUrl
         ? (previous.relayUrl.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
         : previous.roomRelayUrl
-      const next = { ...current, settings: { ...previous, roomRelayUrl: legacyBoundRelay, ...patch,
+      const next = migrateNativeShieldConsent({ ...current, settings: { ...previous, roomRelayUrl: legacyBoundRelay, ...patch,
         alertVolume: 'alertVolume' in patch ? sanitizeAlertVolume(patch.alertVolume) : previous.alertVolume,
         breakShieldEnabled: 'breakShieldEnabled' in patch ? patch.breakShieldEnabled === true : previous.breakShieldEnabled,
-      } }
+      } }, Boolean(nativeShieldBridge()))
       saveStore(withActiveSession(next, sessionRef.current.phase === 'idle' ? null : sessionRef.current))
       return next
     })

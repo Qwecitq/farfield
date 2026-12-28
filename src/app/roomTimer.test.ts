@@ -346,7 +346,7 @@ describe('Farfield application hook room synchronization', () => {
   vi.useFakeTimers()
   window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}}}
   const nativeAuth={...auth,relayUrl:'https://farfield-relay.qwecitq.workers.dev'}
-  saveStore({...defaultStore(),settings:{...defaultStore().settings,...nativeAuth,roomRelayUrl:nativeAuth.relayUrl,roomTimerProtocol:1,breakShieldEnabled:true}})
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...nativeAuth,roomRelayUrl:nativeAuth.relayUrl,roomTimerProtocol:1,breakShieldEnabled:true,nativeShieldCoverageConsentVersion:1}})
   await remote.fetcher(nativeAuth.relayUrl+'/v1/rooms',{method:'POST',headers:{'content-type':'application/json','x-room-id':nativeAuth.roomId},body:JSON.stringify({roomId:nativeAuth.roomId,token:nativeAuth.roomToken})})
   const independent=new RoomTimerClient(nativeAuth,remote.fetcher)
   const at=Date.now(), seeded=practiceEyeRest(createIdleSession(BUILTIN_PROFILES[0],''),at)
