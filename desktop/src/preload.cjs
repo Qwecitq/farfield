@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('farfieldDesktop', {
   },
   onFloatTimerAction(callback) {
     if (typeof callback !== 'function') return () => {}
-    const listener = (_event, phase) => callback(phase)
+    const listener = (_event, phase, token) => callback(phase, token)
     ipcRenderer.on('farfield:float-action', listener)
     return () => { ipcRenderer.removeListener('farfield:float-action', listener) }
   },

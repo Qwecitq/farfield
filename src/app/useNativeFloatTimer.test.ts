@@ -8,7 +8,7 @@ describe('native float timer', () => {
   it('opens once, sends bounded current snapshots across phase/status changes, stops on native close', async () => {
     vi.useFakeTimers()
     let close: () => void = () => {}
-    const initial: FloatTimerSnapshot = {remainingMs:20000,phase:'focus',uncertain:false}
+    const initial: FloatTimerSnapshot = {remainingMs:20000,actionToken:'0123456789abcdef01234567',phase:'focus',uncertain:false}
     const show = vi.fn(async (_s:FloatTimerSnapshot) => true)
     const update = vi.fn(async (_s:FloatTimerSnapshot) => true)
     window.farfieldDesktop = {
@@ -19,7 +19,7 @@ describe('native float timer', () => {
     expect(hook.result.current.supported).toBe(true)
     await act(async()=>hook.result.current.show())
     expect(show).toHaveBeenCalledWith(initial)
-    const next:FloatTimerSnapshot={remainingMs:17000,phase:'micro_break',uncertain:true}
+    const next:FloatTimerSnapshot={remainingMs:17000,actionToken:'1123456789abcdef01234567',phase:'micro_break',uncertain:true}
     hook.rerender(next)
     await act(async()=>vi.advanceTimersByTimeAsync(500))
     expect(update).toHaveBeenLastCalledWith(next)

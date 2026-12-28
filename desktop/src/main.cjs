@@ -22,8 +22,8 @@ let watchdog
 const floating = new FloatTimerWindow({
   BrowserWindow, screen, sourceRoot: __dirname, now: () => performance.now(),
   getMainWindow: () => mainWindow,
-  onAction: phase => {
-    if (!shield.current && mainWindow && !mainWindow.isDestroyed() && trustedRoute(mainWindow.webContents.getURL())) mainWindow.webContents.send('farfield:float-action', phase)
+  onAction: (phase, token) => {
+    if (!shield.current && mainWindow && !mainWindow.isDestroyed() && trustedRoute(mainWindow.webContents.getURL())) mainWindow.webContents.send('farfield:float-action', phase, token)
   },
   onClosed: () => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
@@ -159,7 +159,7 @@ if (primaryInstance) {
     return floating.update(snapshot)
   })
 
-  ipcMain.on('farfield:float-action', (event, phase) => { if (!shield.current) floating.actionFrom(event, phase) })
+  ipcMain.on('farfield:float-action', (event, phase, token) => { if (!shield.current) floating.actionFrom(event, phase, token) })
   ipcMain.on('farfield:float-close', event => { floating.closeFrom(event) })
 
   ipcMain.on('farfield:overlay-override', event => {

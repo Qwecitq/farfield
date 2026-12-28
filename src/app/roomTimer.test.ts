@@ -8,6 +8,7 @@ import { createIdleSession, pauseSession, practiceEyeRest, resumeSession, startS
 import { materializeRoomSession } from '../core/roomTimer.ts'
 import { RoomTimerClient } from '../platform/roomTimerSync.ts'
 import { playChime } from '../audio/chime.ts'
+import * as audio from '../audio/chime.ts'
 vi.mock('../audio/chime.ts', async (original) => ({ ...await original<object>(), playChime: vi.fn(async()=>{}) }))
 
 const auth = { relayUrl: 'https://relay.example', roomId: 'room_entrypoint', roomToken: 'timer_test_token_1234' }
@@ -78,10 +79,10 @@ describe('Farfield application hook room synchronization', () => {
    await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'))
    await waitFor(()=>expect(hook.result.current.session.sessionId).toBe(remoteState.sessionId))
    expect(hook.result.current.session.taskLabel).toBe('separate local label')
-   await act(async()=>hook.result.current.floatAction('focus'))
+   await act(async()=>hook.result.current.floatAction('focus',hook.result.current.floatActionToken))
    await waitFor(()=>expect(hook.result.current.session.phase).toBe('paused'))
    const writesAfterPause=remote.writes
-   await act(async()=>hook.result.current.floatAction('focus'))
+   await act(async()=>hook.result.current.floatAction('focus',hook.result.current.floatActionToken))
    expect(remote.writes).toBe(writesAfterPause)
    const paused=await independent.read()
    expect(paused.status).toBe('ok')
@@ -98,7 +99,7 @@ describe('Farfield application hook room synchronization', () => {
    remote.setOnline(false)
    await act(async()=>window.dispatchEvent(new Event('online')))
    await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('offline'),{ timeout:4000 })
-   await act(async()=>hook.result.current.floatAction('focus'))
+   await act(async()=>hook.result.current.floatAction('focus',hook.result.current.floatActionToken))
    expect(hook.result.current.session.phase).toBe('focus')
    expect(remote.writes).toBe(numWrites)
    remote.setOnline(true)
@@ -114,6 +115,80 @@ describe('Farfield application hook room synchronization', () => {
    await waitFor(()=>expect(hook.result.current.session.phase).toBe('idle'))
    expect((await independent.read()).status).toBe('ok')
   } finally { hook.unmount() }
+ })
+ it('rejects an old display token when a new same-phase session or room revision replaces it',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...auth,roomRelayUrl:auth.relayUrl}})
+  await remote.fetcher(auth.relayUrl+'/v1/rooms',{method:'POST',headers:{'content-type':'application/json','x-room-id':auth.roomId},body:JSON.stringify({roomId:auth.roomId,token:auth.roomToken})})
+  const independent=new RoomTimerClient(auth,remote.fetcher)
+  const at=Date.now(), first=startSession(createIdleSession(BUILTIN_PROFILES[0]),at)
+  const seeded=await independent.write(0,first,at)
+  if(seeded.status!=='ok'||!seeded.observation.envelope.timer)throw new Error('missing seeded timer')
+  const hook=renderHook(()=>useFarfield())
+  try {
+   await waitFor(()=>expect(hook.result.current.session.sessionId).toBe(first.sessionId))
+   const oldToken=hook.result.current.floatActionToken
+   const second=startSession(createIdleSession(BUILTIN_PROFILES[0]),Date.now())
+   await independent.write(seeded.observation.envelope.timer.revision,second,Date.now())
+   await act(async()=>window.dispatchEvent(new Event('online')))
+   await waitFor(()=>expect(hook.result.current.session.sessionId).toBe(second.sessionId))
+   expect(hook.result.current.floatActionToken).not.toBe(oldToken)
+   const writes=remote.writes
+   await act(async()=>hook.result.current.floatAction('focus',oldToken))
+   expect(remote.writes).toBe(writes)
+   expect(hook.result.current.session.phase).toBe('focus')
+   await act(async()=>hook.result.current.floatAction('focus',hook.result.current.floatActionToken))
+   await waitFor(()=>expect(hook.result.current.session.phase).toBe('paused'))
+   // A same-phase canonical revision is also a new action context.
+   const pausedToken=hook.result.current.floatActionToken
+   const latest=await independent.read()
+   if(latest.status!=='ok'||!latest.observation.envelope.timer)throw new Error('missing revision')
+   const state=materializeRoomSession(latest.observation.envelope.timer,latest.observation.offsetMs,second,Date.now())
+   await independent.write(latest.observation.envelope.timer.revision,state,Date.now())
+   await act(async()=>window.dispatchEvent(new Event('online')))
+   await waitFor(()=>expect(hook.result.current.floatActionToken).not.toBe(pausedToken))
+   const after=remote.writes
+   await act(async()=>hook.result.current.floatAction('paused',pausedToken))
+   expect(remote.writes).toBe(after)
+  } finally {hook.unmount()}
+ })
+ it('rejects an idle floating Start if a different idle room is joined during audio unlock',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  const other={...auth,roomId:'room_other_idle',roomToken:'other_idle_token_1234'}
+  for(const room of [auth,other]){
+   await remote.fetcher(room.relayUrl+'/v1/rooms',{method:'POST',headers:{'content-type':'application/json','x-room-id':room.roomId},body:JSON.stringify({roomId:room.roomId,token:room.roomToken})})
+   await new RoomTimerClient(room,remote.fetcher).write(0,createIdleSession(BUILTIN_PROFILES[0]),Date.now())
+  }
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...auth,roomRelayUrl:auth.relayUrl}})
+  const hook=renderHook(()=>useFarfield())
+  let release=()=>{}
+  let start:Promise<void>|undefined
+  const audioDelay=vi.spyOn(audio,'unlockAudio').mockImplementationOnce(()=>new Promise<void>(resolve=>{release=resolve}))
+  try {
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'))
+   const initialToken=hook.result.current.floatActionToken
+   // Start intentionally remains pending while a user joins another room.
+   act(()=>{start=hook.result.current.floatAction('idle',initialToken)})
+   expect(audioDelay).toHaveBeenCalled()
+   await act(async()=>hook.result.current.joinPairing(other.roomId,other.roomToken,other.relayUrl))
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'))
+   await waitFor(()=>expect(hook.result.current.floatTimerUncertain).toBe(false))
+   expect(hook.result.current.floatActionToken).not.toBe(initialToken)
+   const writes=remote.writes
+   await act(async()=>{release();await start})
+   expect(remote.writes).toBe(writes)
+   expect(hook.result.current.session.phase).toBe('idle')
+   await act(async()=>hook.result.current.floatAction('idle',hook.result.current.floatActionToken))
+   await waitFor(()=>expect(hook.result.current.session.phase).toBe('focus'))
+   const read=await new RoomTimerClient(other,remote.fetcher).read()
+   expect(read.status==='ok'&&read.observation.envelope.timer?.session.phase).toBe('focus')
+  } finally {release();await start;audioDelay.mockRestore();hook.unmount()}
  })
  it('cold-launch notification action waits for the matching canonical timer and ignores obsolete actions',async()=>{
   const remote=terminalRelay()

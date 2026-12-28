@@ -11,6 +11,7 @@ export interface NativeShieldBridge {
 
 export interface FloatTimerSnapshot {
   remainingMs: number
+  actionToken: string
   phase: SessionPhase
   uncertain: boolean
 }
@@ -18,7 +19,7 @@ export interface FloatTimerSnapshot {
 export interface NativeFloatTimerBridge {
   showFloatTimer(snapshot: FloatTimerSnapshot): Promise<boolean>
   updateFloatTimer(snapshot: FloatTimerSnapshot): Promise<boolean>
-  onFloatTimerAction?(callback: (phase: SessionPhase) => void): () => void
+  onFloatTimerAction?(callback: (phase: SessionPhase, token: string) => void): () => void
   onFloatTimerClosed(callback: () => void): () => void
 }
 

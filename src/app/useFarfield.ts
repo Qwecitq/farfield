@@ -911,20 +911,43 @@ export function useFarfield() {
     })
   }, [changeTimer])
 
-  const floatAction = useCallback(async (expected: SessionState['phase']) => {
+  // Only the opaque token crosses into the mini window. Its private context
+  // changes on session/phase transitions, room replacement or revision changes.
+  const floatContext = useRef<{ key: string; connection: RoomConnection | null; token: string } | null>(null)
+  const currentFloatToken = useCallback(() => {
+    const current = sessionRef.current
+    const conn = roomConnection.current
+    const auth = relayAuthRef.current
+    const key = JSON.stringify([
+      current.sessionId, current.phase, current.profile.id, current.pausedFrom,
+      pairedRef.current, auth.relayUrl, auth.roomId, auth.roomToken, conn?.revision, conn?.status, conn?.pending,
+      navigator.onLine, simulationRef.current.suspended, simulationRef.current.sleeping, Boolean(pairingAttempt.current),
+      // Local transitions change the clock; paired clocks are materialized
+      // from each relay observation and may differ slightly with offset jitter.
+      ...(pairedRef.current ? [] : [current.clock.durationMs, current.clock.accumulatedMs, current.clock.runningSince]),
+    ])
+    if (!floatContext.current || floatContext.current.key !== key || floatContext.current.connection !== conn) {
+      floatContext.current = { key, connection: conn, token: randomToken(24) }
+    }
+    return floatContext.current.token
+  }, [])
+  const floatActionToken = currentFloatToken()
+
+  const floatAction = useCallback(async (expected: SessionState['phase'], token: string) => {
     if (!['idle','focus','paused','snoozed'].includes(expected)) return
     const requestedSession = sessionRef.current.sessionId
     const requestedAt = Date.now()
     const trusted = () => {
       const conn = roomConnection.current
+      if (pairingAttempt.current || simulationRef.current.suspended || simulationRef.current.sleeping) return false
       return !pairedRef.current || freshSharedSnapshot({
         matched: connectionMatches(conn), synced: conn?.status === 'synced', pending: conn?.pending ?? true,
         online: navigator.onLine, observedAt: conn?.lastObservedAt ?? null, now: Date.now(),
       })
     }
-    if (!trusted()) return
+    if (token !== currentFloatToken() || !trusted() || sessionRef.current.phase !== expected) return
     await unlockAudio()
-    if (!trusted() || Date.now() - requestedAt > 3000) return
+    if (token !== currentFloatToken() || !trusted() || Date.now() - requestedAt > 3000) return
     await changeTimer((current, at) => {
       if (simulationRef.current.suspended || simulationRef.current.sleeping || current.phase !== expected ||
           current.sessionId !== requestedSession ||
@@ -933,7 +956,7 @@ export function useFarfield() {
       if (expected === 'paused') return resumeSession(current, at)
       return pauseSession(current, at)
     })
-  }, [changeTimer, connectionMatches])
+  }, [changeTimer, connectionMatches, currentFloatToken])
 
   const reset = useCallback(() => {
     void changeTimer((current, at) => resetSession(current, at).state, (previous, _next, at) => {
@@ -1095,6 +1118,7 @@ export function useFarfield() {
     start,
     toggle,
     floatAction,
+    floatActionToken,
     reset,
     pause: () => void changeTimer((current, at) => pauseSession(current, at)),
     resume: () => void changeTimer((current, at) => resumeSession(current, at)),

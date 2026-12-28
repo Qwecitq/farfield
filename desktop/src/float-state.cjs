@@ -8,11 +8,11 @@ const STALE_AFTER_MS = 3_000
 // snapshot. It never gets room credentials, profile/task text, or controls.
 function parseFloatSnapshot(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null
-  if (Object.keys(input).sort().join(',') !== 'phase,remainingMs,uncertain') return null
+  if (Object.keys(input).sort().join(',') !== 'actionToken,phase,remainingMs,uncertain') return null
   if (!Number.isFinite(input.remainingMs) || input.remainingMs < 0 ||
       input.remainingMs > MAX_REMAINING_MS || !PHASES.has(input.phase) ||
-      typeof input.uncertain !== 'boolean') return null
-  return { remainingMs: input.remainingMs, phase: input.phase, uncertain: input.uncertain }
+      typeof input.uncertain !== 'boolean' || typeof input.actionToken !== 'string' || !/^[a-f0-9]{24}$/.test(input.actionToken)) return null
+  return { remainingMs: input.remainingMs, phase: input.phase, uncertain: input.uncertain, actionToken: input.actionToken }
 }
 
 class FloatTimerState {

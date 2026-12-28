@@ -47,13 +47,13 @@ app.whenReady().then(async () => {
   // disabled via constructor dependency injection for this test only.
   let floatNow=0, floatClosed=0
   floating=new FloatTimerWindow({BrowserWindow,screen,sourceRoot,now:()=>floatNow,getMainWindow:()=>window,
-    onAction:phase=>window.webContents.send('farfield:float-action',phase),onClosed:()=>{floatClosed++;window.webContents.send('farfield:float-closed')},present:false})
+    onAction:(phase,token)=>window.webContents.send('farfield:float-action',phase,token),onClosed:()=>{floatClosed++;window.webContents.send('farfield:float-closed')},present:false})
   wirePrimaryLifecycle(window,{shield,floating,onClose:()=>{}})
   ipcMain.handle('farfield:float-show',(event,snapshot)=>
     isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.show(snapshot))
   ipcMain.handle('farfield:float-update',(event,snapshot)=>
     isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.update(snapshot))
-  ipcMain.on('farfield:float-action',(event,phase)=>floating.actionFrom(event,phase))
+  ipcMain.on('farfield:float-action',(event,phase,token)=>floating.actionFrom(event,phase,token))
   ipcMain.on('farfield:float-close',event=>floating.closeFrom(event))
   stage('load hidden primary bundle')
   await window.loadURL(APP_URL)
@@ -85,7 +85,7 @@ app.whenReady().then(async () => {
     const bridge=window.farfieldDesktop
     window.__floatCloseEvents=0
     window.__floatUnsubscribe=bridge.onFloatTimerClosed(()=>window.__floatCloseEvents++)
-    return bridge.showFloatTimer({remainingMs:20000,phase:'micro_break',uncertain:false})
+    return bridge.showFloatTimer({remainingMs:20000,actionToken:'0123456789abcdef01234567',phase:'micro_break',uncertain:false})
   })()`)
   stage('open hidden floating timer complete')
   const mini=floating.window, miniId=mini?.id
@@ -101,12 +101,12 @@ app.whenReady().then(async () => {
     throw Error('floating display did not update')
   }
   const first=await readMini('00:20')
-  const repeated=await window.webContents.executeJavaScript(`window.farfieldDesktop.showFloatTimer({remainingMs:19000,phase:'paused',uncertain:true})`)
+  const repeated=await window.webContents.executeJavaScript(`window.farfieldDesktop.showFloatTimer({remainingMs:19000,actionToken:'0123456789abcdef01234567',phase:'paused',uncertain:true})`)
   const subsequent=await readMini('00:19')
   const sameWindow=!!floating.window && floating.window.id===miniId
-  const invalid=await window.webContents.executeJavaScript(`window.farfieldDesktop.updateFloatTimer({remainingMs:18000,phase:'focus',uncertain:false,roomToken:'invalid'})`)
+  const invalid=await window.webContents.executeJavaScript(`window.farfieldDesktop.updateFloatTimer({remainingMs:18000,actionToken:'0123456789abcdef01234567',phase:'focus',uncertain:false,roomToken:'invalid'})`)
   await readMini('--:--')
-  const fresh=await window.webContents.executeJavaScript(`window.farfieldDesktop.updateFloatTimer({remainingMs:18000,phase:'focus',uncertain:false})`)
+  const fresh=await window.webContents.executeJavaScript(`window.farfieldDesktop.updateFloatTimer({remainingMs:18000,actionToken:'0123456789abcdef01234567',phase:'focus',uncertain:false})`)
   await readMini('00:18')
   floatNow+=3001;floating.tick(false)
   const stale=await readMini('--:--')

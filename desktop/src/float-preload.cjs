@@ -10,6 +10,6 @@ contextBridge.exposeInMainWorld('farfieldFloat', {
     ipcRenderer.on('farfield:float-snapshot', listener)
     return () => { ipcRenderer.removeListener('farfield:float-snapshot', listener) }
   },
-  action(phase) { ipcRenderer.send('farfield:float-action', phase) },
+  action(phase, token) { ipcRenderer.send('farfield:float-action', phase, token) },
   close() { ipcRenderer.send('farfield:float-close') },
 })

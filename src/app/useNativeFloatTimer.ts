@@ -3,7 +3,7 @@ import { nativeFloatTimerBridge, type FloatTimerSnapshot } from '../platform/shi
 
 // The floating window has no independent timer or room client. It receives only
 // bounded snapshots from the main renderer, even while another view is shown.
-export function useNativeFloatTimer(snapshot: FloatTimerSnapshot, onAction?: (phase: FloatTimerSnapshot['phase']) => void) {
+export function useNativeFloatTimer(snapshot: FloatTimerSnapshot, onAction?: (phase: FloatTimerSnapshot['phase'], token: string) => void) {
   const bridge = nativeFloatTimerBridge()
   const latest = useRef(snapshot)
   latest.current = snapshot
@@ -22,9 +22,13 @@ export function useNativeFloatTimer(snapshot: FloatTimerSnapshot, onAction?: (ph
     }
     let unsubscribe: (() => void) | undefined
     try { unsubscribe = bridge.onFloatTimerClosed(close) } catch { close() }
-    const unsubscribeAction = bridge.onFloatTimerAction?.(phase => {
-      if (open.current && !latest.current.uncertain && latest.current.phase === phase) latestAction.current?.(phase)
-    })
+    let unsubscribeAction: (() => void) | undefined
+    try {
+      unsubscribeAction = bridge.onFloatTimerAction?.((phase, token) => {
+        if (open.current && !latest.current.uncertain && latest.current.phase === phase &&
+            latest.current.actionToken === token) latestAction.current?.(phase, token)
+      })
+    } catch { /* optional bridge unavailable; the timer remains display-only */ }
     let inFlight = false
     const timer = window.setInterval(() => {
       if (!open.current || inFlight) return

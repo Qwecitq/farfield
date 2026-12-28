@@ -147,11 +147,11 @@ class FloatTimerWindow {
     return true
   }
 
-  actionFrom(event, phase) {
+  actionFrom(event, phase, token) {
     if (!this.ready || this.suspended || !isTopFrame(event, this.window) || event.senderFrame.url !== this.url) return false
     const current = this.state.current()
-    if (!current || current.uncertain || current.phase !== phase || !['idle','focus','paused','snoozed'].includes(phase)) return false
-    try { this.onAction(phase); return true } catch { return false }
+    if (!current || current.uncertain || current.phase !== phase || current.actionToken !== token || !['idle','focus','paused','snoozed'].includes(phase)) return false
+    try { this.onAction(phase, token); return true } catch { return false }
   }
 
   closeFrom(event) {

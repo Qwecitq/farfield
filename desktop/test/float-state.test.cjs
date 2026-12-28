@@ -2,7 +2,7 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { FloatTimerState, parseFloatSnapshot, MAX_REMAINING_MS, STALE_AFTER_MS } = require('../src/float-state.cjs')
-const snap=(remainingMs=20_000,phase='focus',uncertain=false)=>({remainingMs,phase,uncertain})
+const snap=(remainingMs=20_000,phase='focus',uncertain=false,actionToken='0123456789abcdef01234567')=>({remainingMs,phase,uncertain,actionToken})
 
 test('strict display-only snapshot schema rejects secrets, commands and invalid times',()=>{
   assert.deepEqual(parseFloatSnapshot(snap()),snap())

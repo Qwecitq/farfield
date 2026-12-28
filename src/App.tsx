@@ -737,16 +737,16 @@ async function openMiniTimer(read: () => ReturnType<typeof useFarfield>, allowed
   root.innerHTML = `<div><div class="time" id="pip-time">--:--</div><div class="label" id="pip-phase">Farfield</div><button id="pip-action" disabled>Start</button></div>`
   pip.document.body.append(root)
   const action = pip.document.getElementById('pip-action') as HTMLButtonElement
-  let observed: ReturnType<typeof read>['session']['phase'] | null = null
+  let observed: {phase: ReturnType<typeof read>['session']['phase']; token: string} | null = null
   action.addEventListener('click', () => {
     const current = read()
-    if (observed && allowed() && !current.floatTimerUncertain && observed === current.session.phase) void current.floatAction(observed)
+    if (observed && allowed() && !current.floatTimerUncertain && observed.phase === current.session.phase && observed.token === current.floatActionToken) void current.floatAction(observed.phase, observed.token)
   })
   const tick = () => {
     const node = pip.document.getElementById('pip-time')
     const app = read()
     if (node) node.textContent = app.floatTimerUncertain ? '--:--' : formatCountdown(app.remaining)
-    observed = allowed() && !app.floatTimerUncertain && ['idle','focus','paused','snoozed'].includes(app.session.phase) ? app.session.phase : null
+    observed = allowed() && !app.floatTimerUncertain && ['idle','focus','paused','snoozed'].includes(app.session.phase) ? {phase: app.session.phase, token: app.floatActionToken} : null
     action.disabled = !observed
     action.textContent = app.session.phase === 'idle' ? 'Start' : app.session.phase === 'paused' ? 'Resume' : 'Pause'
     const status = pip.document.getElementById('pip-phase')
@@ -769,8 +769,8 @@ export default function App() {
   const shieldActive = useRef(false)
   const nativeFloat = useNativeFloatTimer({
     remainingMs: Math.max(0, Math.floor(app.remaining)), phase: app.session.phase,
-    uncertain: app.floatTimerUncertain,
-  }, phase => { if (!shieldActive.current && !latestApp.current.pendingPairing) void latestApp.current.floatAction(phase) })
+    uncertain: app.floatTimerUncertain, actionToken: app.floatActionToken,
+  }, (phase, token) => { if (!shieldActive.current && !latestApp.current.pendingPairing) void latestApp.current.floatAction(phase, token) })
   const [webFloatError, setWebFloatError] = useState('')
   const openFloatTimer = async () => {
     if (nativeFloat.supported) return nativeFloat.show()

@@ -46,20 +46,23 @@ describe('actual Farfield interface with optional break shield',()=>{
   vi.stubGlobal('BroadcastChannel',undefined)
   vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
   saveStore(defaultStore())
-  const show=vi.fn(async()=>true),update=vi.fn(async()=>true)
+  const show=vi.fn(async(_s:import('../platform/shieldBridge.ts').FloatTimerSnapshot)=>true),update=vi.fn(async(_s:import('../platform/shieldBridge.ts').FloatTimerSnapshot)=>true)
   let close:()=>void=()=>{}
-  let action:(phase:'idle'|'focus'|'paused')=>void=()=>{}
+  let action:(phase:'idle'|'focus'|'paused', token:string)=>void=()=>{}
   window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}},showFloatTimer:show,updateFloatTimer:update,onFloatTimerClosed(cb){close=cb;return ()=>{}},onFloatTimerAction(cb){action=cb;return ()=>{}}}
   render(createElement(App))
   fireEvent.click(screen.getByRole('button',{name:'Float timer'}))
   await waitFor(()=>expect(show).toHaveBeenCalledWith(expect.objectContaining({phase:'idle',uncertain:false})))
-  await act(async()=>action('idle'))
+  await act(async()=>action('idle', show.mock.calls[0][0].actionToken))
   await waitFor(()=>expect(screen.getByRole('button',{name:'Pause'})).toBeTruthy())
-  await act(async()=>action('focus'))
+  await waitFor(()=>expect(update.mock.lastCall?.[0].phase).toBe('focus'))
+  const oldToken=update.mock.lastCall![0].actionToken
+  await act(async()=>action('focus',oldToken))
   await waitFor(()=>expect(screen.getByRole('button',{name:'Resume'})).toBeTruthy())
-  await act(async()=>action('focus')) // duplicate stale pause is ignored
+  await act(async()=>action('focus',oldToken)) // duplicate stale pause is ignored
   expect(screen.getByRole('button',{name:'Resume'})).toBeTruthy()
-  await act(async()=>action('paused'))
+  await waitFor(()=>expect(update.mock.lastCall?.[0].phase).toBe('paused'))
+  await act(async()=>action('paused',update.mock.lastCall![0].actionToken))
   await waitFor(()=>expect(screen.getByRole('button',{name:'Pause'})).toBeTruthy())
   fireEvent.click(screen.getByRole('button',{name:'Reset'}))
   fireEvent.click(screen.getByRole('button',{name:'Try the eye-rest cue'}))
