@@ -9,6 +9,7 @@ export interface ChimeNote {
   startOffset: number
   duration: number
   attack: number
+  release: number
 }
 
 export interface ChimeMotif {
@@ -22,46 +23,53 @@ let context: AudioContext | null = null
 let unlocked = false
 let playing: OscillatorNode[] = []
 let playGeneration = 0
-// App-level ceiling: maximum theoretical sum of overlapping oscillator gains
-// stays below full-scale output. OS/browser/system volume remains untouched.
+// App-level ceiling: the theoretical maximum of simultaneously playing notes
+// stays below full scale. We use sequential pulses, not a higher peak or an
+// OS-volume override. Sustained mid-frequency notes remain more noticeable at
+// low speaker volume; hardware/mute settings can still make them inaudible.
 export const SAFE_CHIME_PEAK = 0.8
+
+export function peakSimultaneousGain(notes: ChimeNote[], gains: number[]): number {
+  // The sum can only increase at a note onset; zero-amplitude releases at the
+  // exact end do not overlap a later pulse. This is a conservative bound on
+  // the actual waveform, even if phases constructively interfere.
+  return notes.reduce((peak, onset) => Math.max(peak, notes.reduce(
+    (sum, note, i) => sum + (note.startOffset <= onset.startOffset &&
+      onset.startOffset < note.startOffset + note.duration ? gains[i]! : 0), 0,
+  )), 0)
+}
+
 export function normalizedChimeGains(notes: ChimeNote[], volume: number): number[] {
   const safeVolume = Number.isFinite(volume) ? Math.max(0, Math.min(100, volume)) / 100 : 0
-  const sum = notes.reduce((total, note) => total + note.gain, 0)
-  return notes.map(note => sum > 0 ? note.gain / sum * SAFE_CHIME_PEAK * safeVolume : 0)
+  const weights = notes.map(note => note.gain)
+  const bound = peakSimultaneousGain(notes, weights)
+  return weights.map(weight => bound > 0 ? weight / bound * SAFE_CHIME_PEAK * safeVolume : 0)
+}
+
+function pulse(freq: number, type: OscillatorType, startOffset: number, duration: number, gain: number): ChimeNote {
+  return { freq, type, gain, startOffset, duration, attack: 0.035, release: 0.12 }
+}
+
+function motif(high: number, low: number, type: OscillatorType): Record<ChimeCue, ChimeNote[]> {
+  return {
+    // Descending two-note phrase, repeated once. Four isolated pulses with
+    // genuine silence between them: prominent but bounded (~1.6 seconds).
+    'break-start': [
+      pulse(high,type,0,.32,.24), pulse(low,type,.43,.32,.22),
+      pulse(high,type,.86,.32,.24), pulse(low,type,1.29,.32,.22),
+    ],
+    // Ascending, shorter three-note cue clearly distinguishes break end.
+    'break-end': [
+      pulse(low,type,0,.26,.22), pulse(high,type,.36,.26,.24),
+      pulse(high,type,.72,.26,.24),
+    ],
+  }
 }
 
 const MOTIFS: Record<ChimeTone, Record<ChimeCue, ChimeNote[]>> = {
-  soft: {
-    'break-start': [
-      { freq: 523.25, type: 'sine', gain: 0.22, startOffset: 0, duration: 0.95, attack: 0.06 },
-      { freq: 392.0, type: 'sine', gain: 0.2, startOffset: 0.3, duration: 1.15, attack: 0.07 },
-    ],
-    'break-end': [
-      { freq: 392.0, type: 'sine', gain: 0.2, startOffset: 0, duration: 0.9, attack: 0.06 },
-      { freq: 587.33, type: 'sine', gain: 0.24, startOffset: 0.28, duration: 1.2, attack: 0.06 },
-    ],
-  },
-  bell: {
-    'break-start': [
-      { freq: 987.77, type: 'sine', gain: 0.18, startOffset: 0, duration: 1.05, attack: 0.04 },
-      { freq: 659.25, type: 'sine', gain: 0.16, startOffset: 0.22, duration: 1.25, attack: 0.05 },
-    ],
-    'break-end': [
-      { freq: 659.25, type: 'sine', gain: 0.16, startOffset: 0, duration: 0.95, attack: 0.04 },
-      { freq: 1046.5, type: 'sine', gain: 0.2, startOffset: 0.24, duration: 1.3, attack: 0.05 },
-    ],
-  },
-  wood: {
-    'break-start': [
-      { freq: 392.0, type: 'triangle', gain: 0.26, startOffset: 0, duration: 0.7, attack: 0.03 },
-      { freq: 293.66, type: 'triangle', gain: 0.24, startOffset: 0.2, duration: 0.85, attack: 0.04 },
-    ],
-    'break-end': [
-      { freq: 329.63, type: 'triangle', gain: 0.24, startOffset: 0, duration: 0.7, attack: 0.03 },
-      { freq: 440.0, type: 'triangle', gain: 0.26, startOffset: 0.18, duration: 0.9, attack: 0.04 },
-    ],
-  },
+  soft: motif(1174.66, 880, 'sine'),
+  bell: motif(1567.98, 1174.66, 'sine'),
+  wood: motif(987.77, 739.99, 'triangle'),
 }
 
 function getContext(): AudioContext | null {
@@ -158,9 +166,13 @@ export async function playChime(tone: ChimeTone, cue: ChimeCue = 'break-start', 
     const end = start + note.duration
     osc.type = note.type
     osc.frequency.value = note.freq
-    gain.gain.setValueAtTime(0.0001, start)
-    gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, targets[index]!), attackAt)
-    gain.gain.exponentialRampToValueAtTime(0.0001, end)
+    // Modest attack and release avoid clicks. A short plateau preserves
+    // audible energy rather than decaying exponentially almost immediately.
+    const target = targets[index]!
+    gain.gain.setValueAtTime(0, start)
+    gain.gain.linearRampToValueAtTime(target, attackAt)
+    gain.gain.setValueAtTime(target, end - note.release)
+    gain.gain.linearRampToValueAtTime(0, end)
     osc.connect(gain)
     gain.connect(ctx.destination)
     osc.start(start)

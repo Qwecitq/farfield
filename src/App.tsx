@@ -612,7 +612,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
           <span>Mute Farfield chimes</span>
         </label>
         <button className="btn" type="button" onClick={() => void app.testChime(app.session.profile.chimeTone)} disabled={app.store.settings.muted || app.store.settings.alertVolume === 0}>Test alert chime</button>
-        <p className="muted">100% is Farfield’s normalized app-level maximum; system volume and notification sound settings remain yours.</p>
+        <p className="muted">100% uses Farfield’s bounded, more audible pulsing chime. Very low system volume, muted audio or small speakers may still make it hard to hear. Farfield does not change system volume or notification sound settings.</p>
         <label className="field">
           <span>Do Not Disturb policy</span>
           <select
