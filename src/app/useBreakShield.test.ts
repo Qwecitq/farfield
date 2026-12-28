@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useBreakShield } from './useBreakShield.ts'
 import type { ShieldRequest } from '../core/breakShield.ts'
 
-const base = { enabled: true, eligible: true, breakKey: 'break-one', phase: 'lookAway' as const, remainingMs: 20_000 }
+const base = { enabled: true, eligible: true, breakKey: 'break-one', phase: 'lookAway' as const, remainingMs: 20_000, contextTrusted:true, nonBreakObserved:true }
 let requests: ShieldRequest[]; let nativeOverride: (() => void) | undefined
 beforeEach(() => {
   requests = []; nativeOverride = undefined; sessionStorage.clear(); localStorage.clear()
@@ -77,7 +77,7 @@ describe('opt-in local display shield', () => {
     expect(h.result.current.active).toBe(false)
     h.unmount()
     sessionStorage.clear() // simulate complete desktop process restart; native retirement persists locally
-    const reload = renderHook(() => useBreakShield(base))
+    const reload = renderHook(() => useBreakShield({...base, nonBreakObserved:false}))
     expect(reload.result.current.active).toBe(false)
     reload.unmount()
     const newEpisode=renderHook(()=>useBreakShield({...base,breakKey:'new-after-reload'}))
@@ -89,10 +89,29 @@ describe('opt-in local display shield', () => {
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('unavailable') })
     try {
       const h = renderHook(() => useBreakShield(base))
-      expect(h.result.current.active).toBe(true) // optional web overlay is still safe
+      expect(h.result.current.active).toBe(false) // native storage failure fails open
       expect(requests.some(r=>r.active)).toBe(false)
       h.unmount()
     } finally { spy.mockRestore() }
+  })
+
+  it('desktop startup in a previously unseen active remote break stays fail-open until trusted focus/new break or deliberate re-enable', () => {
+    const startup={...base,nonBreakObserved:false}
+    const h=renderHook(props=>useBreakShield(props),{initialProps:startup})
+    expect(h.result.current.active).toBe(false)
+    expect(requests.some(r=>r.active)).toBe(false)
+    h.rerender({...startup,eligible:false,nonBreakObserved:true})
+    h.rerender({...startup,breakKey:'genuinely-new'})
+    expect(h.result.current.active).toBe(true)
+    h.rerender({...startup,breakKey:'genuinely-new',eligible:false,contextTrusted:false})
+    expect(h.result.current.active).toBe(false)
+    h.rerender({...startup,breakKey:'remote-while-offline'})
+    expect(h.result.current.active).toBe(false)
+    // Explicit re-enable is a local user action, not remote timer data.
+    h.rerender({...startup,breakKey:'remote-while-offline',enabled:false})
+    h.rerender({...startup,breakKey:'remote-while-offline',enabled:true})
+    expect(h.result.current.active).toBe(true)
+    h.unmount()
   })
 
 })

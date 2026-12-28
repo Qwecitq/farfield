@@ -188,3 +188,17 @@ describe('device volume normalization', () => {
     expect(fake.oscillators.length).toBe(n)
   })
 })
+
+it('mute/stop cancels a pending asynchronous audio unlock without playing a stale motif', async () => {
+  const fake=installFakeAudio()
+  let resume!:()=>void
+  const waiting=new Promise<void>(resolve=>{resume=resolve})
+  fake.resume=vi.fn(async()=>{await waiting;fake.state='running'})
+  const pending=playChime('soft','break-start',100)
+  stopChime()
+  resume()
+  await pending
+  expect(fake.oscillators).toHaveLength(0)
+  await playChime('soft','break-start',100)
+  expect(fake.oscillators).toHaveLength(2)
+})

@@ -735,6 +735,7 @@ export default function App() {
   const shield = useBreakShield({
     enabled: app.store.settings.breakShieldEnabled, eligible: app.shieldEligible,
     breakKey: app.shieldKey, phase: app.shieldPhase, remainingMs: app.remaining,
+    contextTrusted: app.shieldContextTrusted, nonBreakObserved: app.shieldNonBreakObserved,
   })
 
   return (

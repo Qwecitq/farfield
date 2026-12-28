@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { boundedShieldDuration, isShieldOverrideKey, type ShieldPhase } from '../core/breakShield.ts'
-import { nativeShieldBridge, sendShieldRequest } from '../platform/shieldBridge.ts'
+import { isTopLevelWindow, nativeShieldBridge, sendShieldRequest } from '../platform/shieldBridge.ts'
 
 const OVERRIDE_KEY = 'farfield.break-shield.override.v1'
 const ARMED_KEY = 'farfield.break-shield.armed.v1'
 const GENERATION_KEY = 'farfield.break-shield.generation.v1'
+const NATIVE_LEDGER_LIMIT = 10_000
 // Electron's localStorage belongs to its isolated desktop profile. Persist
 // native retirement across process restarts; regular web tabs stay session-local.
 function shieldStorage(): Storage { return nativeShieldBridge() ? localStorage : sessionStorage }
@@ -17,16 +18,18 @@ function readSeen(): Set<string> {
     if (!value) return new Set()
     try {
       const values: unknown = JSON.parse(value)
-      return new Set(Array.isArray(values) ? values.filter((x): x is string => typeof x === 'string' && x.length <= 256).slice(-64) : [])
+      return new Set(Array.isArray(values) ? values.filter((x): x is string => typeof x === 'string' && x.length <= 256).slice(nativeShieldBridge() ? 0 : -64, nativeShieldBridge() ? NATIVE_LEDGER_LIMIT : undefined) : [])
     } catch { return new Set([value]) }
   } catch { return new Set() }
 }
 function allocateNativeGeneration(key: string, seen: Set<string>): number | null {
   // Persist both seen break identities and a monotonic local generation before
-  // requesting a native overlay. If persistence fails, only web UI may shield.
+  // requesting a native overlay. If persistence fails, the desktop display remains fail-open.
   try {
     if (!key || key.length > 256) return null
-    shieldStorage().setItem(ARMED_KEY, JSON.stringify([...seen].slice(-64)))
+    const native = Boolean(nativeShieldBridge())
+    if (native && seen.size > NATIVE_LEDGER_LIMIT) return null // fail open, never evict native retired IDs
+    shieldStorage().setItem(ARMED_KEY, JSON.stringify(native ? [...seen] : [...seen].slice(-64)))
     const raw = shieldStorage().getItem(GENERATION_KEY)
     const previous = raw == null ? 0 : Number(raw)
     if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER) return null
@@ -49,9 +52,19 @@ function releaseNative(key: string | null, generation: number | null): void {
 // release rather than extend the shield.
 export function useBreakShield(input: {
   enabled: boolean; eligible: boolean; breakKey: string | null
-  phase: ShieldPhase | null; remainingMs: number
+  phase: ShieldPhase | null; remainingMs: number; contextTrusted: boolean; nonBreakObserved: boolean
 }) {
   const { enabled, eligible, breakKey, phase, remainingMs } = input
+  const native = Boolean(nativeShieldBridge())
+  const [nativeMayArm, setNativeMayArm] = useState(() => !native || (input.contextTrusted && input.nonBreakObserved))
+  const previouslyEnabled = useRef(enabled)
+  useEffect(() => {
+    const explicitReenable = enabled && !previouslyEnabled.current
+    previouslyEnabled.current = enabled
+    if (!native) return
+    if (!input.contextTrusted) setNativeMayArm(false)
+    else if (input.nonBreakObserved || explicitReenable) setNativeMayArm(true)
+  }, [native, enabled, input.contextTrusted, input.nonBreakObserved])
   const [gate, setGate] = useState<Gate | null>(null)
   const [overrideKey, setOverrideKey] = useState<string | null>(readOverride)
   const [seen] = useState(readSeen)
@@ -69,7 +82,7 @@ export function useBreakShield(input: {
   }
   const currentOverride = overrideKey === breakKey
   const previouslySeen = !!breakKey && seen.has(breakKey) && gate?.key !== breakKey
-  const allowed = enabled && eligible && !!breakKey && !!phase && !currentOverride && !previouslySeen && remainingMs > 0
+  const allowed = isTopLevelWindow() && nativeMayArm && (!native || input.contextTrusted) && enabled && eligible && !!breakKey && !!phase && !currentOverride && !previouslySeen && remainingMs > 0
   // A lost/paused/disabled existing break is fail-open for that episode.
   useEffect(() => {
     if (!breakKey) return
@@ -90,7 +103,7 @@ export function useBreakShield(input: {
 
   const shieldRemaining = gate?.key === breakKey && !gate.released
     ? Math.max(0, Math.min(remainingMs, (shortest.current?.deadline ?? gate.deadline) - performance.now())) : 0
-  const active = allowed && shieldRemaining > 0
+  const active = allowed && shieldRemaining > 0 && (!native || gate?.generation !== null)
 
   const override = useCallback(() => {
     const key = latest.current.breakKey
@@ -116,7 +129,7 @@ export function useBreakShield(input: {
     const release = () => releaseNative(breakKey, generation)
     const heartbeat = () => {
       const s = latest.current; const g = gateRef.current
-      if (releasedImmediately.current === breakKey || !s.enabled || !s.eligible || s.breakKey !== breakKey || !g || g.released || g.key !== breakKey || s.phase !== phase) {
+      if (releasedImmediately.current === breakKey || !s.enabled || !s.eligible || !s.contextTrusted || s.breakKey !== breakKey || !g || g.released || g.key !== breakKey || s.phase !== phase) {
         release(); return
       }
       const durationMs = boundedShieldDuration(phase, Math.min(s.remainingMs, (shortest.current?.key === breakKey ? shortest.current.deadline : g.deadline) - performance.now()))

@@ -14,8 +14,12 @@ declare global {
   }
 }
 
+export function isTopLevelWindow(target: { readonly top: unknown; readonly self: unknown } | undefined = typeof window === 'undefined' ? undefined : window): boolean {
+  try { return !!target && !!target.top && target.top === target.self } catch { return false }
+}
+
 export function nativeShieldBridge(): NativeShieldBridge | undefined {
-  if (typeof window === 'undefined') return undefined
+  if (typeof window === 'undefined' || !isTopLevelWindow()) return undefined
   const bridge = window.farfieldDesktop
   return bridge && typeof bridge.setBreakShield === 'function' && typeof bridge.onShieldOverride === 'function'
     ? bridge : undefined

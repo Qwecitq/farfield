@@ -30,11 +30,15 @@ export function isShieldOverrideKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey'
 
 // A fresh canonical observation is required for paired devices. A known
 // alerts-only or offline room does not authorize a shield.
-export function freshSharedBreak(input: {
+export function freshSharedSnapshot(input: {
   matched: boolean; synced: boolean; pending: boolean; online: boolean
-  observedAt: number | null; now: number; observedKey: string | null; currentKey: string | null
+  observedAt: number | null; now: number
 }): boolean {
   return input.matched && input.synced && !input.pending && input.online &&
-    input.observedAt !== null && input.now >= input.observedAt && input.now - input.observedAt <= 5000 &&
-    input.observedKey !== null && input.observedKey === input.currentKey
+    input.observedAt !== null && input.now >= input.observedAt && input.now - input.observedAt <= 5000
+}
+export function freshSharedBreak(input: Parameters<typeof freshSharedSnapshot>[0] & {
+  observedKey: string | null; currentKey: string | null
+}): boolean {
+  return freshSharedSnapshot(input) && input.observedKey !== null && input.observedKey === input.currentKey
 }

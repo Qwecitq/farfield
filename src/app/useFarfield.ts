@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { installAudioUnlock, playChime, stopChime, unlockAudio } from '../audio/chime.ts'
-import { breakIdentity, freshSharedBreak, shieldPhase } from '../core/breakShield.ts'
+import { breakIdentity, freshSharedBreak, freshSharedSnapshot, shieldPhase } from '../core/breakShield.ts'
 import { decideBreakEndAlert, planBreakEndAlert } from '../core/breakEnd.ts'
 import { DeviceLeaseCoordinator } from '../core/coordinator.ts'
 import { decideAlert } from '../core/dnd.ts'
@@ -116,6 +116,7 @@ interface RoomConnection {
   expectsTimer: boolean
   lastObservedAt: number | null
   observedBreakKey: string | null
+  observedPhase: SessionState['phase'] | null
 }
 const timerStatusText: Record<RoomSyncStatus, string> = {
   unpaired: '',
@@ -223,7 +224,14 @@ export function useFarfield() {
   }, [])
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
-    if (patch.muted === true || patch.alertVolume === 0) stopChime()
+    if ('muted' in patch || 'alertVolume' in patch) {
+      // Audio decisions after an awaited relay claim must see immediate local mute/volume.
+      settingsRef.current = { ...settingsRef.current,
+        muted: patch.muted ?? settingsRef.current.muted,
+        alertVolume: 'alertVolume' in patch ? sanitizeAlertVolume(patch.alertVolume) : settingsRef.current.alertVolume,
+      }
+      if (settingsRef.current.muted || settingsRef.current.alertVolume === 0) stopChime()
+    }
     if ('relayUrl' in patch || 'roomId' in patch || 'roomToken' in patch || 'roomRelayUrl' in patch) {
       pairingAttempt.current?.abort()
       retryRoom.current = null
@@ -270,6 +278,7 @@ export function useFarfield() {
     const observedAt = Date.now()
     const observed = incoming ? materializeRoomSession(incoming, connection.offsetMs, sessionRef.current, observedAt) : null
     connection.lastObservedAt = observedAt
+    connection.observedPhase = observed?.phase ?? null
     connection.observedBreakKey = observed && shieldPhase(observed) ? breakIdentity(observed, connection.offsetMs) : null
     if (observed && (changed || offsetChanged)) {
       sessionRef.current = observed
@@ -309,7 +318,7 @@ export function useFarfield() {
       client: new RoomTimerClient(auth),
       status: 'connecting', revision: null, offsetMs: 0, pending: false, requestEpoch: 0,
       expectsTimer: store.settings.roomTimerProtocol === 1 || auth.relayUrl === 'https://farfield-relay.qwecitq.workers.dev',
-      lastObservedAt: null, observedBreakKey: null,
+      lastObservedAt: null, observedBreakKey: null, observedPhase: null,
     }
     roomConnection.current = connection
     updateRoomStatus(connection, 'connecting')
@@ -998,10 +1007,19 @@ export function useFarfield() {
   const conn = roomConnection.current
   const paired = Boolean(store.settings.roomId && store.settings.roomToken)
   const shieldKey = breakIdentity(session, paired ? conn?.offsetMs ?? 0 : 0)
-  const shieldTrusted = !paired || freshSharedBreak({
+  const snapshotTrust = {
     matched: connectionMatches(conn), synced: roomSyncStatus === 'synced' && conn?.status === 'synced',
     pending: conn?.pending ?? true, online: networkOnline, observedAt: conn?.lastObservedAt ?? null,
-    now: Date.now(), observedKey: conn?.observedBreakKey ?? null, currentKey: shieldKey,
+    now: Date.now(),
+  }
+  // A native device must see an actual trusted focus/idle state (or explicit
+  // local re-enable) before it may shield a new break after startup/reconnect.
+  const shieldContextTrusted = (!paired || freshSharedSnapshot({ ...snapshotTrust, pending: false })) &&
+    !presenting && !simulation.presentationActive && !simulation.suspended && !simulation.sleeping && !pendingPairing
+  const shieldNonBreakObserved = shieldContextTrusted && (session.phase === 'idle' || session.phase === 'focus') &&
+    (!paired || (freshSharedSnapshot(snapshotTrust) && conn?.observedPhase === session.phase))
+  const shieldTrusted = !paired || freshSharedBreak({ ...snapshotTrust,
+    observedKey: conn?.observedBreakKey ?? null, currentKey: shieldKey,
   })
   const shieldEligible = shieldTrusted && !presenting && !simulation.presentationActive &&
     !simulation.suspended && !simulation.sleeping && !pendingPairing &&
@@ -1021,7 +1039,7 @@ export function useFarfield() {
     session,
     now,
     remaining,
-    shieldKey, shieldEligible, shieldPhase: shieldPhase(session), desktopShell,
+    shieldKey, shieldEligible, shieldPhase: shieldPhase(session), shieldContextTrusted, shieldNonBreakObserved, desktopShell,
     view,
     setView,
     simulation,
