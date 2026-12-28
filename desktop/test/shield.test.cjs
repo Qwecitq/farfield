@@ -63,3 +63,9 @@ test('only Ctrl+Delete, Ctrl+Backspace, or Escape on focused window',()=>{
   assert.equal(isOverrideKey({type:'keyUp',key:'Escape'}),false)
   assert.equal(isOverrideKey({type:'keyDown',key:'Escape',isAutoRepeat:true}),false)
 })
+
+test('an idle minimized or reloaded main window does not prevent a later break',()=>{
+  const {shield}=fixture()
+  shield.release(true)
+  assert.equal(shield.apply(msg()),true)
+})

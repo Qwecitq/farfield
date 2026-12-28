@@ -80,8 +80,8 @@ class ShieldController {
   }
 
   release(latch = true) {
-    if (latch) this.latched = true
     if (!this.current) return
+    if (latch) this.latched = true
     // A fault or override cannot be followed by an immediate remote reopening.
     // Retain the previous local bounded deadline even across inactive messages.
     if (latch) this.blockedUntil = Math.max(this.blockedUntil, this.current.deadline)

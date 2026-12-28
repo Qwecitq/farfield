@@ -1,7 +1,7 @@
 'use strict'
 const {test}=require('node:test')
 const assert=require('node:assert/strict')
-const {trustedRoute,bundledAsset,isAllowedRelay,APP_URL,RELAY_ORIGIN,CSP}=require('../src/paths.cjs')
+const {trustedRoute,bundledAsset,isAllowedRelay,isTopFrame,APP_URL,RELAY_ORIGIN,CSP}=require('../src/paths.cjs')
 test('navigation is exact origin and known local page only',()=>{
   assert.equal(trustedRoute(APP_URL+'#join=token'),true)
   assert.equal(trustedRoute(APP_URL+'stats?stats=1'),true)
@@ -20,4 +20,14 @@ test('relay restricted by exact HTTPS host/method/path',()=>{
   assert.equal(isAllowedRelay(RELAY_ORIGIN+'/health','DELETE'),false)
   assert.match(CSP,/object-src 'none'/)
   assert.doesNotMatch(CSP,/unsafe-eval/)
+})
+
+test('IPC sender must be the real window top frame',()=>{
+  const frame={parent:null}
+  const sender={mainFrame:frame}
+  const window={isDestroyed:()=>false,webContents:sender}
+  assert.equal(isTopFrame({sender,senderFrame:frame},window),true)
+  assert.equal(isTopFrame({sender,senderFrame:{parent:frame}},window),false)
+  assert.equal(isTopFrame({sender:{mainFrame:frame},senderFrame:frame},window),false)
+  assert.equal(isTopFrame({sender,senderFrame:null},window),false)
 })

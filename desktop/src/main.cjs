@@ -5,7 +5,7 @@ const { performance } = require('node:perf_hooks')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { ShieldController, isOverrideKey } = require('./shield.cjs')
-const { APP_URL, trustedRoute } = require('./paths.cjs')
+const { APP_URL, trustedRoute, isTopFrame } = require('./paths.cjs')
 const { configureSession } = require('./local-session.cjs')
 
 const PARTITION = 'persist:farfield-desktop-v1'
@@ -85,12 +85,6 @@ function showOverlays() {
     })
     void window.loadFile(path.join(__dirname, 'overlay.html')).catch(() => shield.override())
   }
-}
-
-function isTopFrame(event, window) {
-  if (!window || window.isDestroyed() || event.sender !== window.webContents) return false
-  const frame = event.senderFrame
-  return frame && frame === event.sender.mainFrame && !frame.parent
 }
 
 

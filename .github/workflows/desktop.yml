@@ -51,7 +51,7 @@ jobs:
           $name = "Farfield-Windows-$($env:PROCESSOR_ARCHITECTURE).zip"
           Compress-Archive -Path $package.FullName -DestinationPath "desktop/artifacts/$name"
           $hash = (Get-FileHash "desktop/artifacts/$name" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name" | Out-File -Encoding ascii "desktop/artifacts/$name.sha256"
+          [System.IO.File]::WriteAllText((Join-Path $PWD "desktop/artifacts/$name.sha256"), "$hash  $name`n")
       - uses: actions/upload-artifact@v4
         with:
           name: farfield-desktop-${{ matrix.os }}

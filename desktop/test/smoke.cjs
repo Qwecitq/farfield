@@ -6,7 +6,7 @@ const { app, BrowserWindow, ipcMain } = require('electron')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
-const { APP_URL } = require('../src/paths.cjs')
+const { APP_URL, trustedRoute, isTopFrame } = require('../src/paths.cjs')
 const { configureSession } = require('../src/local-session.cjs')
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'farfield-desktop-smoke-'))
 app.setPath('userData',profile)
@@ -22,7 +22,7 @@ app.whenReady().then(async () => {
     sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,
   }})
   // The smoke handler does not create overlays and accepts only inactive.
-  ipcMain.handle('farfield:break-shield',(event,request)=>event.sender===window.webContents && request.active===false)
+  ipcMain.handle('farfield:break-shield',(event,request)=>isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && request.active===false)
   await window.loadURL(APP_URL)
   const result=await window.webContents.executeJavaScript(`(async ()=>{
     const app = document.getElementById('root')

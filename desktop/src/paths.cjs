@@ -51,4 +51,10 @@ function isAllowedRelay(value, method) {
   } catch { return false }
 }
 
-module.exports = { APP_URL, APP_ORIGIN, RELAY_ORIGIN, CSP, trustedRoute, bundledAsset, isAllowedRelay }
+function isTopFrame(event, window) {
+  if (!window || window.isDestroyed() || event.sender !== window.webContents) return false
+  const frame = event.senderFrame
+  return Boolean(frame && frame === event.sender.mainFrame && !frame.parent)
+}
+
+module.exports = { isTopFrame, APP_URL, APP_ORIGIN, RELAY_ORIGIN, CSP, trustedRoute, bundledAsset, isAllowedRelay }
