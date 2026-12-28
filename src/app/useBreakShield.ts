@@ -5,12 +5,15 @@ import { nativeShieldBridge, sendShieldRequest } from '../platform/shieldBridge.
 const OVERRIDE_KEY = 'farfield.break-shield.override.v1'
 const ARMED_KEY = 'farfield.break-shield.armed.v1'
 const GENERATION_KEY = 'farfield.break-shield.generation.v1'
+// Electron's localStorage belongs to its isolated desktop profile. Persist
+// native retirement across process restarts; regular web tabs stay session-local.
+function shieldStorage(): Storage { return nativeShieldBridge() ? localStorage : sessionStorage }
 function readOverride(): string | null {
-  try { return sessionStorage.getItem(OVERRIDE_KEY) } catch { return null }
+  try { return shieldStorage().getItem(OVERRIDE_KEY) } catch { return null }
 }
 function readSeen(): Set<string> {
   try {
-    const value = sessionStorage.getItem(ARMED_KEY)
+    const value = shieldStorage().getItem(ARMED_KEY)
     if (!value) return new Set()
     try {
       const values: unknown = JSON.parse(value)
@@ -23,17 +26,17 @@ function allocateNativeGeneration(key: string, seen: Set<string>): number | null
   // requesting a native overlay. If persistence fails, only web UI may shield.
   try {
     if (!key || key.length > 256) return null
-    sessionStorage.setItem(ARMED_KEY, JSON.stringify([...seen].slice(-64)))
-    const raw = sessionStorage.getItem(GENERATION_KEY)
+    shieldStorage().setItem(ARMED_KEY, JSON.stringify([...seen].slice(-64)))
+    const raw = shieldStorage().getItem(GENERATION_KEY)
     const previous = raw == null ? 0 : Number(raw)
     if (!Number.isSafeInteger(previous) || previous < 0 || previous >= Number.MAX_SAFE_INTEGER) return null
     const next = previous + 1
-    sessionStorage.setItem(GENERATION_KEY, String(next))
+    shieldStorage().setItem(GENERATION_KEY, String(next))
     return next
   } catch { return null }
 }
 function saveOverride(key: string): void {
-  try { sessionStorage.setItem(OVERRIDE_KEY, key) } catch { /* local memory remains authoritative */ }
+  try { shieldStorage().setItem(OVERRIDE_KEY, key) } catch { /* local memory remains authoritative */ }
 }
 interface Gate { key: string; deadline: number; released: boolean; generation: number | null }
 function releaseNative(key: string | null, generation: number | null): void {

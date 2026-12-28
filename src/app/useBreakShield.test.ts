@@ -6,13 +6,13 @@ import type { ShieldRequest } from '../core/breakShield.ts'
 const base = { enabled: true, eligible: true, breakKey: 'break-one', phase: 'lookAway' as const, remainingMs: 20_000 }
 let requests: ShieldRequest[]; let nativeOverride: (() => void) | undefined
 beforeEach(() => {
-  requests = []; nativeOverride = undefined; sessionStorage.clear()
+  requests = []; nativeOverride = undefined; sessionStorage.clear(); localStorage.clear()
   window.farfieldDesktop = {
     setBreakShield: (request) => { requests.push(request) },
     onShieldOverride: cb => { nativeOverride = cb; return () => { nativeOverride = undefined } },
   }
 })
-afterEach(() => { delete window.farfieldDesktop; sessionStorage.clear(); vi.useRealTimers() })
+afterEach(() => { delete window.farfieldDesktop; sessionStorage.clear(); localStorage.clear(); vi.useRealTimers() })
 describe('opt-in local display shield', () => {
   it('never sends active when off, work, or untrusted; only live break activates', () => {
     const h = renderHook(props => useBreakShield(props), { initialProps: { ...base, enabled: false } })
@@ -76,6 +76,7 @@ describe('opt-in local display shield', () => {
     h.rerender({ ...base, remainingMs: 0 })
     expect(h.result.current.active).toBe(false)
     h.unmount()
+    sessionStorage.clear() // simulate complete desktop process restart; native retirement persists locally
     const reload = renderHook(() => useBreakShield(base))
     expect(reload.result.current.active).toBe(false)
     reload.unmount()
