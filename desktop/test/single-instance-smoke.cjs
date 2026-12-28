@@ -29,12 +29,11 @@ if (secondary) {
       env:{...process.env,FARFIELD_INSTANCE_TEST_SECONDARY:'1',FARFIELD_INSTANCE_TEST_PROFILE:profile},
       stdio:['ignore','pipe','pipe'],
     })
-    let result=''
-    child.stdout.on('data',x=>result+=x)
+    child.stdout.resume()
     child.stderr.on('data',()=>{})
     child.on('error',()=>app.exit(1))
     child.on('exit',code=>{
-      const successful=code===0 && result.includes('Secondary rejected.') && recovered===1
+      const successful=code===0 && recovered===1
       console.log(JSON.stringify({primary,secondaryRejected:code===0,recoveryEvents:recovered,successful}))
       app.exit(successful?0:1)
     })

@@ -38,7 +38,7 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          export FARFIELD_SMOKE_ASAR="$(find desktop/out -path '*/Contents/Resources/app.asar' -print -quit)"
+          export FARFIELD_SMOKE_ASAR="$(find "$PWD/desktop/out" -path '*/Contents/Resources/app.asar' -print -quit)"
           test -s "$FARFIELD_SMOKE_ASAR"
           FARFIELD_SMOKE_SKIP_HEALTH=1 npm run smoke --prefix desktop
       - name: Hidden packaged app verification on Windows
