@@ -1,0 +1,84 @@
+name: Farfield desktop packages
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['desktop/**', 'src/**', 'public/**', '.github/workflows/desktop.yml']
+  push:
+    tags: ['desktop-v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    name: ${{ matrix.os }} desktop build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+        env:
+          VITE_BASE_PATH: /farfield/
+          VITE_DEFAULT_RELAY_URL: https://farfield-relay.qwecitq.workers.dev
+      - run: npm ci --prefix desktop
+      - run: npm test --prefix desktop
+      - run: npm run package --prefix desktop
+      - name: Archive Mac app (unsigned or ad-hoc signed; no paid signing)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p desktop/artifacts
+          NAME="Farfield-macOS-$(uname -m).zip"
+          ditto -c -k --sequesterRsrc --keepParent desktop/out/Farfield-darwin-*/Farfield.app "desktop/artifacts/$NAME"
+          (cd desktop/artifacts && shasum -a 256 "$NAME" > "$NAME.sha256")
+      - name: Archive Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force desktop/artifacts | Out-Null
+          $package = Get-ChildItem desktop/out/Farfield-win32-* -Directory | Select-Object -First 1
+          $name = "Farfield-Windows-$($env:PROCESSOR_ARCHITECTURE).zip"
+          Compress-Archive -Path $package.FullName -DestinationPath "desktop/artifacts/$name"
+          $hash = (Get-FileHash "desktop/artifacts/$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File -Encoding ascii "desktop/artifacts/$name.sha256"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: farfield-desktop-${{ matrix.os }}
+          path: desktop/artifacts/*
+          retention-days: 14
+          if-no-files-found: error
+  release:
+    # Explicit reviewed release tag only; main-branch pushes and PRs never publish.
+    if: startsWith(github.ref, 'refs/tags/desktop-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: farfield-desktop-*
+          path: artifacts
+          merge-multiple: true
+      - name: Verify all archive checksums
+        run: |
+          cd artifacts
+          for checksum in *.sha256; do sha256sum -c "$checksum"; done
+      - name: Publish portable archives and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" artifacts/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Farfield desktop $GITHUB_REF_NAME" \
+            --notes 'Free portable desktop builds. Optional local break overlay; not an operating system lock. Mac builds use free ad-hoc signing, not notarization; Windows is unsigned. OS trust warnings may occur. Review the source, verify SHA-256, and use the normal OS approval flow only if the download is trusted.'

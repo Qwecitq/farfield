@@ -1,0 +1,105 @@
+# Farfield desktop (macOS and Windows)
+
+Farfield is free, open-source (MIT), and can run locally without any paid
+developer account, license or hosting. The browser edition remains at
+https://qwecitq.github.io/farfield/. The desktop edition bundles the same
+application and uses the existing public relay for optional phone pairing.
+It has its own local profile and settings; it does not access Chrome or other
+browsers' data. Desktop currently supports **only the default public Farfield
+relay**, not custom relay URLs. The website retains custom relay support.
+
+## Download and run
+
+Public releases contain the portable zipped Mac app (Apple Silicon/Intel)
+and Windows x64 app, plus SHA-256 files. Compare the SHA-256 of your download
+with the corresponding checksum before extracting:
+
+- macOS Terminal: `shasum -a 256 Farfield-macOS-arm64.zip`
+  (use the x86_64 file for Intel Macs).
+- Windows PowerShell: `Get-FileHash Farfield-Windows-AMD64.zip -Algorithm SHA256`.
+
+Extract the archive. Open Farfield.app on macOS or Farfield.exe inside the
+extracted Windows folder. Do not move the Windows executable by itself.
+The Mac build is ad-hoc signed locally, not Apple Developer ID signed or
+notarized; Windows is unsigned. macOS Gatekeeper and Windows SmartScreen may
+warn about unrecognized software. Review the source, verify the published
+checksum, and use the OS's normal approval flow if you trust the build.
+Do not disable system-wide security protections or remove quarantine metadata.
+If organization-managed policy blocks execution, use the browser edition or
+build locally through the approved process.
+
+## Optional Break Shield
+
+Enable Break Shield on the desktop device in Farfield settings. The setting
+defaults off and is not shared with paired devices. During a trusted active
+look-away or walk-away break, Farfield can cover each connected display's
+work area with a foreground overlay. This is **not an operating-system lock
+or freeze**: task switching, secure OS controls, and force-quit are available.
+There is no administrator/accessibility permission or global keyboard hook.
+
+Press **Ctrl+Delete** (often Ctrl+Backspace on Mac) or **Escape** while the
+Farfield overlay has focus, or click **End screen overlay now** on any display,
+to dismiss all overlays without changing a shared timer. An active trusted
+break automatically releases when its remaining time reaches zero. The
+native safety limit is 60 seconds for look-away and 15 minutes for walk-away
+even if a longer custom break is configured. Pause, renderer loss, missing
+heartbeats for five seconds, display changes, sleep, close, or room
+uncertainty release the overlay. It cannot extend its native deadline from
+later room updates. Following an override/fault, later requests cannot reopen
+it within the former bounded break deadline. OS-specific fullscreen spaces
+may behave differently; normal OS recovery controls remain active.
+
+Alert volume is set to maximum *within the app*; OS volume, mute and DND remain
+under the user's control. Farfield does not run automatically on startup or
+remain permanently active after quit. A desktop window must remain open for
+the native overlay and continued timer operation.
+
+## Build and test without paid tools
+
+With Node.js 22.12+ on the target operating system, from the repository root:
+
+```sh
+npm ci
+npm test
+VITE_BASE_PATH=/farfield/ VITE_DEFAULT_RELAY_URL=https://farfield-relay.qwecitq.workers.dev npm run build
+npm ci --prefix desktop
+npm test --prefix desktop
+npm run package --prefix desktop
+```
+
+In Windows PowerShell, set the two build environment variables before invoking
+`npm run build`:
+
+```powershell
+$env:VITE_BASE_PATH='/farfield/'
+$env:VITE_DEFAULT_RELAY_URL='https://farfield-relay.qwecitq.workers.dev'
+npm run build
+```
+
+Artifacts appear under `desktop/out/`. The packaged source includes only the
+frontend bundle and desktop entry points, not a user's data or dependencies
+used purely to develop/build the app. Mac packaging applies and verifies a
+free ad-hoc code signature; there is no paid signing or notarization.
+
+The native unit suite exercises strict IPC input schema, allowed navigation
+and relay paths, automatic deadline, monotonic shortening, interrupted
+heartbeat, override, invalid input, pause and break-type change. To test the
+real renderer protocol in an isolated **hidden** window after building:
+
+```sh
+npm exec --prefix desktop -- electron test/smoke.cjs
+```
+
+The test uses a temporary user profile and does not create a room, display a
+shield, modify system settings, read the user's browser, or upload any data.
+It checks the packaged-app origin and secure bridge, verifies no Node.js in
+the renderer and performs a read-only relay health request. Real multi-display,
+window-manager behavior and physical keyboard shortcuts must be verified by a
+user who opts in; this test cannot establish their behavior on all platforms.
+
+The GitHub Actions workflow uses free standard public-repository runners.
+Pull requests and manual builds generate verified archives without deploying.
+Only an explicit reviewed `desktop-v*` tag can publish release downloads.
+The desktop build is distinct from GitHub Pages deployment; it does not create
+new servers, change Cloudflare configuration, or charge users. Standard GitHub
+public runner/release availability is subject to the service's terms.

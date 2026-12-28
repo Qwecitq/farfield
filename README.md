@@ -149,3 +149,9 @@ duplicate attempts for the same event; it does not guarantee that an operating
 system or push service will deliver a notification. A sleeping PWA catches up
 when it runs again. Changing a paired device's relay address requires confirming
 a new room rather than sending the old room credentials to another host.
+
+## Optional desktop edition
+
+See [Farfield desktop](desktop/README.md) for free portable macOS and Windows
+builds, the optional device-local Break Shield, checksums and installation
+limitations. The browser app remains available with no native installation.

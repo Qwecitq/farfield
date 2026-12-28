@@ -1,0 +1,17 @@
+'use strict'
+
+const { contextBridge, ipcRenderer } = require('electron')
+
+// Expose exactly two narrow operations; do not expose ipcRenderer, Node,
+// filesystem, arbitrary channels, generic commands or Electron objects.
+contextBridge.exposeInMainWorld('farfieldDesktop', {
+  setBreakShield(request) {
+    return ipcRenderer.invoke('farfield:break-shield', request)
+  },
+  onShieldOverride(callback) {
+    if (typeof callback !== 'function') return () => {}
+    const listener = () => callback()
+    ipcRenderer.on('farfield:shield-overridden', listener)
+    return () => ipcRenderer.removeListener('farfield:shield-overridden', listener)
+  },
+})
