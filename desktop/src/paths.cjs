@@ -5,6 +5,7 @@ const APP_ORIGIN = 'https://qwecitq.github.io'
 const APP_BASE = '/farfield/'
 const APP_URL = APP_ORIGIN + APP_BASE
 const RELAY_ORIGIN = 'https://farfield-relay.qwecitq.workers.dev'
+const RELAY_ROUTES = new Set(['/health', '/v1/cancel', '/v1/dispatch-log', '/v1/heartbeat', '/v1/horizon', '/v1/lease', '/v1/peers', '/v1/rooms', '/v1/subscribe', '/v1/timer', '/v1/timer-alert'])
 const NAV_ROUTES = new Set(['/farfield/', '/farfield', '/farfield/index.html', '/farfield/stats', '/farfield/stats/'])
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8',
@@ -46,7 +47,7 @@ function isAllowedRelay(value, method) {
   try {
     const url = new URL(value)
     return url.origin === RELAY_ORIGIN && !url.username && !url.password &&
-      (url.pathname === '/health' || /^\/v1\/[a-z-]+$/.test(url.pathname)) &&
+      RELAY_ROUTES.has(url.pathname) &&
       ['GET', 'POST', 'OPTIONS'].includes(method)
   } catch { return false }
 }

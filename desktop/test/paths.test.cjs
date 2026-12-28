@@ -16,7 +16,7 @@ test('relay restricted by exact HTTPS host/method/path',()=>{
   assert.equal(isAllowedRelay(RELAY_ORIGIN+'/health','GET'),true)
   assert.equal(isAllowedRelay(RELAY_ORIGIN+'/v1/timer','POST'),true)
   assert.equal(isAllowedRelay(RELAY_ORIGIN+'/v1/timer','OPTIONS'),true)
-  for (const url of [RELAY_ORIGIN+'.evil.example/health',RELAY_ORIGIN+'/evil','http://farfield-relay.qwecitq.workers.dev/health','https://localhost/health','file:///private']) assert.equal(isAllowedRelay(url,'GET'),false)
+  for (const url of [RELAY_ORIGIN+'.evil.example/health',RELAY_ORIGIN+'/evil',RELAY_ORIGIN+'/v1/unknown','http://farfield-relay.qwecitq.workers.dev/health','https://localhost/health','file:///private']) assert.equal(isAllowedRelay(url,'GET'),false)
   assert.equal(isAllowedRelay(RELAY_ORIGIN+'/health','DELETE'),false)
   assert.match(CSP,/object-src 'none'/)
   assert.doesNotMatch(CSP,/unsafe-eval/)

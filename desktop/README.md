@@ -87,7 +87,7 @@ heartbeat, override, invalid input, pause and break-type change. To test the
 real renderer protocol in an isolated **hidden** window after building:
 
 ```sh
-npm exec --prefix desktop -- electron test/smoke.cjs
+npm run smoke --prefix desktop
 ```
 
 The test uses a temporary user profile and does not create a room, display a

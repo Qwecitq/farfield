@@ -9,6 +9,7 @@
   "main": "src/main.cjs",
   "scripts": {
     "test": "node --test test/*.test.cjs",
+    "smoke": "electron test/smoke.cjs",
     "start": "electron .",
     "package": "node package.cjs"
   },
