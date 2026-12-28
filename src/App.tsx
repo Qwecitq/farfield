@@ -720,12 +720,12 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
   )
 }
 
-async function openMiniTimer(app: ReturnType<typeof useFarfield>) {
+async function openMiniTimer(read: () => ReturnType<typeof useFarfield>, allowed: () => boolean) {
   const pipApi = (window as Window & {
     documentPictureInPicture?: { requestWindow: (options?: { width?: number; height?: number }) => Promise<Window> }
   }).documentPictureInPicture
   if (!pipApi) return
-  const pip = await pipApi.requestWindow({ width: 280, height: 168 })
+  const pip = await pipApi.requestWindow({ width: 280, height: 200 })
   const style = pip.document.createElement('style')
   style.textContent = `
     body { margin: 0; background: #f4f1ea; color: #1c1b18; font-family: Georgia, serif; display: flex; align-items: center; justify-content: center; height: 100vh; }
@@ -734,12 +734,23 @@ async function openMiniTimer(app: ReturnType<typeof useFarfield>) {
   `
   pip.document.head.append(style)
   const root = pip.document.createElement('div')
-  root.innerHTML = `<div><div class="time" id="pip-time">--:--</div><div class="label">Farfield</div></div>`
+  root.innerHTML = `<div><div class="time" id="pip-time">--:--</div><div class="label" id="pip-phase">Farfield</div><button id="pip-action" disabled>Start</button></div>`
   pip.document.body.append(root)
-  const readRemaining = () => document.documentElement.dataset.farfieldRemaining || formatCountdown(app.remaining)
+  const action = pip.document.getElementById('pip-action') as HTMLButtonElement
+  let observed: ReturnType<typeof read>['session']['phase'] | null = null
+  action.addEventListener('click', () => {
+    const current = read()
+    if (observed && allowed() && !current.floatTimerUncertain && observed === current.session.phase) void current.floatAction(observed)
+  })
   const tick = () => {
     const node = pip.document.getElementById('pip-time')
-    if (node) node.textContent = readRemaining()
+    const app = read()
+    if (node) node.textContent = app.floatTimerUncertain ? '--:--' : formatCountdown(app.remaining)
+    observed = allowed() && !app.floatTimerUncertain && ['idle','focus','paused','snoozed'].includes(app.session.phase) ? app.session.phase : null
+    action.disabled = !observed
+    action.textContent = app.session.phase === 'idle' ? 'Start' : app.session.phase === 'paused' ? 'Resume' : 'Pause'
+    const status = pip.document.getElementById('pip-phase')
+    if (status) status.textContent = app.floatTimerUncertain ? 'Sync uncertain' : app.session.phase
   }
   tick()
   const handle = window.setInterval(() => {
@@ -753,15 +764,18 @@ async function openMiniTimer(app: ReturnType<typeof useFarfield>) {
 
 export default function App() {
   const app = useFarfield()
+  const latestApp = useRef(app)
+  latestApp.current = app
+  const shieldActive = useRef(false)
   const nativeFloat = useNativeFloatTimer({
     remainingMs: Math.max(0, Math.floor(app.remaining)), phase: app.session.phase,
     uncertain: app.floatTimerUncertain,
-  })
+  }, phase => { if (!shieldActive.current && !latestApp.current.pendingPairing) void latestApp.current.floatAction(phase) })
   const [webFloatError, setWebFloatError] = useState('')
   const openFloatTimer = async () => {
     if (nativeFloat.supported) return nativeFloat.show()
     setWebFloatError('')
-    try { await openMiniTimer(app) }
+    try { await openMiniTimer(() => latestApp.current, () => !shieldActive.current && !latestApp.current.pendingPairing) }
     catch { setWebFloatError('Could not open the browser float timer. Check picture-in-picture permissions.') }
   }
   const shield = useBreakShield({
@@ -770,6 +784,7 @@ export default function App() {
     contextTrusted: app.shieldContextTrusted, nonBreakObserved: app.shieldNonBreakObserved,
   })
 
+  shieldActive.current = shield.active
   return (
     <div className="app-shell">
       <header className="topbar" inert={shield.active || undefined}>

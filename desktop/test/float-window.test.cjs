@@ -25,10 +25,10 @@ class FakeWindow extends EventEmitter{
   destroy(){this.destroyed=true;this.visible=false;this.emit('closed')}
 }
 function setup({present=true}={}){
-  let now=0,closed=0
+  let now=0,closed=0,actions=[]
   const screen={getPrimaryDisplay:()=>({workArea:{x:0,y:0,width:1200,height:800}})}
-  const floating=new FloatTimerWindow({BrowserWindow:FakeWindow,screen,sourceRoot:'/isolated',now:()=>now,getMainWindow:()=>null,onClosed:()=>closed++,present})
-  return {floating,advance(ms){now+=ms;floating.tick(false)},closed:()=>closed}
+  const floating=new FloatTimerWindow({BrowserWindow:FakeWindow,screen,sourceRoot:'/isolated',now:()=>now,getMainWindow:()=>null,onClosed:()=>closed++,onAction:phase=>actions.push(phase),present})
+  return {floating,advance(ms){now+=ms;floating.tick(false)},closed:()=>closed,actions}
 }
 test('one native mini window, authoritative snapshots and no generic popup or Node access',async()=>{
   const {floating,advance,closed}=setup()
@@ -90,4 +90,29 @@ test('optional mini window failure closes it without throwing into the primary s
   assert.doesNotThrow(()=>floating.setSuspended(true))
   assert.equal(floating.window,null)
   assert.equal(closed(),1)
+})
+
+test('float actions require current trustworthy phase, top frame and no active shield', async()=>{
+  const {floating,advance,actions}=setup()
+  await floating.show(snap(20000,'idle'))
+  const win=floating.window, frame=win.webContents.mainFrame
+  frame.url=floating.url
+  const event={sender:win.webContents,senderFrame:frame}
+  assert.equal(floating.actionFrom(event,'idle'),true)
+  assert.equal(floating.actionFrom(event,'focus'),false)
+  assert.equal(floating.actionFrom({sender:{},senderFrame:frame},'idle'),false)
+  floating.update(snap(19000,'focus'))
+  assert.equal(floating.actionFrom(event,'focus'),true)
+  floating.setSuspended(true)
+  assert.equal(floating.actionFrom(event,'focus'),false)
+  floating.setSuspended(false)
+  floating.update(snap(18000,'paused',true))
+  assert.equal(floating.actionFrom(event,'paused'),false)
+  floating.update(snap(18000,'paused'))
+  assert.equal(floating.actionFrom(event,'paused'),true)
+  advance(3001)
+  assert.equal(floating.actionFrom(event,'paused'),false)
+  floating.update(snap(10000,'micro_break'))
+  assert.equal(floating.actionFrom(event,'micro_break'),false)
+  assert.deepEqual(actions,['idle','focus','paused'])
 })

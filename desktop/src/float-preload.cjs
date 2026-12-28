@@ -2,7 +2,7 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
 // This isolated, local-only window can receive a sanitized display snapshot
-// and request dismissal of itself. It cannot change a timer, room, or shield.
+// and request a validated phase-specific action or dismissal. No timer engine.
 contextBridge.exposeInMainWorld('farfieldFloat', {
   onSnapshot(callback) {
     if (typeof callback !== 'function') return () => {}
@@ -10,5 +10,6 @@ contextBridge.exposeInMainWorld('farfieldFloat', {
     ipcRenderer.on('farfield:float-snapshot', listener)
     return () => { ipcRenderer.removeListener('farfield:float-snapshot', listener) }
   },
+  action(phase) { ipcRenderer.send('farfield:float-action', phase) },
   close() { ipcRenderer.send('farfield:float-close') },
 })

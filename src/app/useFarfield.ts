@@ -911,6 +911,30 @@ export function useFarfield() {
     })
   }, [changeTimer])
 
+  const floatAction = useCallback(async (expected: SessionState['phase']) => {
+    if (!['idle','focus','paused','snoozed'].includes(expected)) return
+    const requestedSession = sessionRef.current.sessionId
+    const requestedAt = Date.now()
+    const trusted = () => {
+      const conn = roomConnection.current
+      return !pairedRef.current || freshSharedSnapshot({
+        matched: connectionMatches(conn), synced: conn?.status === 'synced', pending: conn?.pending ?? true,
+        online: navigator.onLine, observedAt: conn?.lastObservedAt ?? null, now: Date.now(),
+      })
+    }
+    if (!trusted()) return
+    await unlockAudio()
+    if (!trusted() || Date.now() - requestedAt > 3000) return
+    await changeTimer((current, at) => {
+      if (simulationRef.current.suspended || simulationRef.current.sleeping || current.phase !== expected ||
+          current.sessionId !== requestedSession ||
+          (current.phase !== 'idle' && remainingForDisplay(current, at) <= 0)) return current
+      if (expected === 'idle') return startSession(current, at)
+      if (expected === 'paused') return resumeSession(current, at)
+      return pauseSession(current, at)
+    })
+  }, [changeTimer, connectionMatches])
+
   const reset = useCallback(() => {
     void changeTimer((current, at) => resetSession(current, at).state, (previous, _next, at) => {
       const result = resetSession(previous, at)
@@ -1070,6 +1094,7 @@ export function useFarfield() {
     analytics,
     start,
     toggle,
+    floatAction,
     reset,
     pause: () => void changeTimer((current, at) => pauseSession(current, at)),
     resume: () => void changeTimer((current, at) => resumeSession(current, at)),

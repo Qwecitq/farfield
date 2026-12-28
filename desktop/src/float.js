@@ -5,6 +5,8 @@ const labels = Object.freeze({
 })
 const time = document.getElementById('time')
 const phase = document.getElementById('phase')
+const action = document.getElementById('action')
+let observedPhase = null
 
 // Snapshots are validated in the main process. The renderer draws only
 // escaped text from those snapshots; it never increments its own clock.
@@ -18,6 +20,9 @@ function formatCountdown(ms) {
 }
 
 window.farfieldFloat.onSnapshot(snapshot => {
+  observedPhase = snapshot && !snapshot.uncertain && ['idle','focus','paused','snoozed'].includes(snapshot.phase) ? snapshot.phase : null
+  action.disabled = !observedPhase
+  action.textContent = snapshot?.phase === 'paused' ? 'Resume' : snapshot?.phase === 'idle' ? 'Start' : 'Pause'
   if (!snapshot) {
     time.textContent = '--:--'
     phase.textContent = 'Timer unavailable'
@@ -28,6 +33,7 @@ window.farfieldFloat.onSnapshot(snapshot => {
   if (time.textContent !== nextTime) time.textContent = nextTime
   if (phase.textContent !== nextPhase) phase.textContent = nextPhase
 })
+action.addEventListener('click', () => { if (observedPhase) window.farfieldFloat.action(observedPhase) })
 document.getElementById('close').addEventListener('click', () => window.farfieldFloat.close())
 window.addEventListener('keydown', event => {
   if (event.key === 'Escape') window.farfieldFloat.close()

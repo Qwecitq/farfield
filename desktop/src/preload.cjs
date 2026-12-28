@@ -20,6 +20,12 @@ contextBridge.exposeInMainWorld('farfieldDesktop', {
   updateFloatTimer(snapshot) {
     return ipcRenderer.invoke('farfield:float-update', snapshot)
   },
+  onFloatTimerAction(callback) {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, phase) => callback(phase)
+    ipcRenderer.on('farfield:float-action', listener)
+    return () => { ipcRenderer.removeListener('farfield:float-action', listener) }
+  },
   onFloatTimerClosed(callback) {
     if (typeof callback !== 'function') return () => {}
     const listener = () => callback()

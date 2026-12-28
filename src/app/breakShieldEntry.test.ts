@@ -48,10 +48,20 @@ describe('actual Farfield interface with optional break shield',()=>{
   saveStore(defaultStore())
   const show=vi.fn(async()=>true),update=vi.fn(async()=>true)
   let close:()=>void=()=>{}
-  window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}},showFloatTimer:show,updateFloatTimer:update,onFloatTimerClosed(cb){close=cb;return ()=>{}}}
+  let action:(phase:'idle'|'focus'|'paused')=>void=()=>{}
+  window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}},showFloatTimer:show,updateFloatTimer:update,onFloatTimerClosed(cb){close=cb;return ()=>{}},onFloatTimerAction(cb){action=cb;return ()=>{}}}
   render(createElement(App))
   fireEvent.click(screen.getByRole('button',{name:'Float timer'}))
   await waitFor(()=>expect(show).toHaveBeenCalledWith(expect.objectContaining({phase:'idle',uncertain:false})))
+  await act(async()=>action('idle'))
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Pause'})).toBeTruthy())
+  await act(async()=>action('focus'))
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Resume'})).toBeTruthy())
+  await act(async()=>action('focus')) // duplicate stale pause is ignored
+  expect(screen.getByRole('button',{name:'Resume'})).toBeTruthy()
+  await act(async()=>action('paused'))
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Pause'})).toBeTruthy())
+  fireEvent.click(screen.getByRole('button',{name:'Reset'}))
   fireEvent.click(screen.getByRole('button',{name:'Try the eye-rest cue'}))
   fireEvent.click(screen.getByRole('button',{name:'Log'}))
   await waitFor(()=>expect(update).toHaveBeenCalledWith(expect.objectContaining({phase:'micro_break',uncertain:false})),{timeout:1500})
@@ -59,6 +69,30 @@ describe('actual Farfield interface with optional break shield',()=>{
   const count=update.mock.calls.length
   await act(async()=>new Promise(resolve=>setTimeout(resolve,650)))
   expect(update.mock.calls.length).toBe(count)
+ })
+ it('browser PiP controls use the canonical main timer and update after navigation',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}',{status:404})))
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore(defaultStore())
+  const pip={document:document.implementation.createHTMLDocument('Farfield timer'),closed:false}
+  vi.stubGlobal('documentPictureInPicture',{requestWindow:vi.fn(async()=>pip)})
+  render(createElement(App))
+  try {
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Float timer'})).toBeTruthy())
+    fireEvent.click(screen.getByRole('button',{name:'Float timer'}))
+    const action=await waitFor(()=>{const a=pip.document.getElementById('pip-action') as HTMLButtonElement;expect(a?.disabled).toBe(false);return a})
+    expect(action.textContent).toBe('Start')
+    await act(async()=>action.click())
+    await waitFor(()=>expect(action.textContent).toBe('Pause'))
+    fireEvent.click(screen.getByRole('button',{name:'Log'}))
+    await act(async()=>action.click())
+    await waitFor(()=>expect(action.textContent).toBe('Resume'))
+    await act(async()=>action.click())
+    await waitFor(()=>expect(action.textContent).toBe('Pause'))
+    fireEvent.click(screen.getByRole('button',{name:'Focus'}))
+    expect(screen.getByRole('button',{name:'Pause'})).toBeTruthy()
+  } finally {pip.closed=true}
  })
  it('warns explicitly when an enabled shield preset lasts beyond the local safety cap',()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}',{status:404})))

@@ -47,12 +47,13 @@ app.whenReady().then(async () => {
   // disabled via constructor dependency injection for this test only.
   let floatNow=0, floatClosed=0
   floating=new FloatTimerWindow({BrowserWindow,screen,sourceRoot,now:()=>floatNow,getMainWindow:()=>window,
-    onClosed:()=>{floatClosed++;window.webContents.send('farfield:float-closed')},present:false})
+    onAction:phase=>window.webContents.send('farfield:float-action',phase),onClosed:()=>{floatClosed++;window.webContents.send('farfield:float-closed')},present:false})
   wirePrimaryLifecycle(window,{shield,floating,onClose:()=>{}})
   ipcMain.handle('farfield:float-show',(event,snapshot)=>
     isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.show(snapshot))
   ipcMain.handle('farfield:float-update',(event,snapshot)=>
     isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.update(snapshot))
+  ipcMain.on('farfield:float-action',(event,phase)=>floating.actionFrom(event,phase))
   ipcMain.on('farfield:float-close',event=>floating.closeFrom(event))
   stage('load hidden primary bundle')
   await window.loadURL(APP_URL)
@@ -138,14 +139,18 @@ app.whenReady().then(async () => {
   if(uiMini.isVisible())throw Error('UI test mini unexpectedly visible')
   const readUiMini=()=>uiMini.webContents.executeJavaScript(`({time:document.getElementById('time').textContent,phase:document.getElementById('phase').textContent})`)
   const idleUi=await waitFor(async()=>{const v=await readUiMini();return v.phase==='Ready'&&v.time!=='--:--'?v:false})
-  if(!await click('Start'))throw Error('primary Start button missing')
+  await uiMini.webContents.executeJavaScript("document.getElementById('action').click()")
   await waitFor(async()=>{const v=await readUiMini();return v.phase==='Until eye rest'})
   const actualTick=await waitFor(async()=>{const v=await readUiMini();return v.time!==idleUi.time?v:false})
-  if(!await click('Pause'))throw Error('primary Pause button missing')
+  await uiMini.webContents.executeJavaScript("document.getElementById('action').click()")
   const pausedUi=await waitFor(async()=>{const v=await readUiMini();return v.phase==='Paused'?v:false})
   if(!await click('Log'))throw Error('primary navigation missing')
   await new Promise(r=>setTimeout(r,700))
   const retainedUi=await readUiMini()
+  await uiMini.webContents.executeJavaScript("document.getElementById('action').click()")
+  await waitFor(async()=>{const v=await readUiMini();return v.phase==='Until eye rest'})
+  await uiMini.webContents.executeJavaScript("document.getElementById('action').click()")
+  await waitFor(async()=>{const v=await readUiMini();return v.phase==='Paused'})
   const actualUiMirror=actualTick.time!==idleUi.time && retainedUi.phase==='Paused' && retainedUi.time===pausedUi.time && floating.window===uiMini
   await uiMini.webContents.executeJavaScript("document.getElementById('close').click()").catch(()=>{})
   await waitFor(()=>floating.window===null)

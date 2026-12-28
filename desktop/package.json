@@ -1,7 +1,7 @@
 {
   "name": "farfield-desktop",
   "productName": "Farfield",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Farfield eye-rest timer, an optional desktop break overlay",
   "author": "Kwesi T. Quagraine",
   "license": "MIT",

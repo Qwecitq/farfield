@@ -8,12 +8,13 @@ const { isTopFrame } = require('./paths.cjs')
 // A single normal, user-closable native always-on-top display. There is no
 // second timer engine, room connection, global shortcut, or system lock.
 class FloatTimerWindow {
-  constructor({ BrowserWindow, screen, sourceRoot, now, getMainWindow, onClosed, present = true }) {
+  constructor({ BrowserWindow, screen, sourceRoot, now, getMainWindow, onClosed, onAction = () => {}, present = true }) {
     this.BrowserWindow = BrowserWindow
     this.screen = screen
     this.sourceRoot = sourceRoot
     this.getMainWindow = getMainWindow
     this.onClosed = onClosed
+    this.onAction = onAction
     this.present = present
     this.url = pathToFileURL(path.join(sourceRoot, 'float.html')).href
     this.window = null
@@ -144,6 +145,13 @@ class FloatTimerWindow {
     }
     try { this.onClosed() } catch { /* primary already unavailable */ }
     return true
+  }
+
+  actionFrom(event, phase) {
+    if (!this.ready || this.suspended || !isTopFrame(event, this.window) || event.senderFrame.url !== this.url) return false
+    const current = this.state.current()
+    if (!current || current.uncertain || current.phase !== phase || !['idle','focus','paused','snoozed'].includes(phase)) return false
+    try { this.onAction(phase); return true } catch { return false }
   }
 
   closeFrom(event) {

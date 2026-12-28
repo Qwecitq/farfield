@@ -34,8 +34,7 @@ In the desktop app's **Focus** view, select **Float timer**. A small, movable
 native window stays above ordinary application windows and shows the main
 timer's current countdown and phase, including a notice if room sync is
 uncertain. It keeps mirroring the primary client while you visit other
-Farfield views or minimize its main window. This is a display only: start,
-pause, resume, reset and pairing still happen in the primary Farfield app.
+Farfield views or minimize its main window. Use Start, Pause or Resume in the floating timer to control the same primary timer, including paired rooms. The controls are unavailable during breaks or uncertain sync; reset and pairing remain in the primary app.
 Close the floating timer using its close button, Escape, or the regular
 window close control. It does not start another timer or join a room.
 

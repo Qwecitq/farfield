@@ -18,6 +18,7 @@ export interface FloatTimerSnapshot {
 export interface NativeFloatTimerBridge {
   showFloatTimer(snapshot: FloatTimerSnapshot): Promise<boolean>
   updateFloatTimer(snapshot: FloatTimerSnapshot): Promise<boolean>
+  onFloatTimerAction?(callback: (phase: SessionPhase) => void): () => void
   onFloatTimerClosed(callback: () => void): () => void
 }
 
