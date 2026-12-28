@@ -598,7 +598,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
         </label>
         <p className="muted">
           {nativeShieldBridge()
-            ? 'The desktop app can cover your displays during Look Away and Walk Away. It releases automatically or immediately with Ctrl + Delete / Esc.'
+            ? 'The desktop app covers each full display, including the ordinary Dock or taskbar where supported, during Look Away and Walk Away. It releases automatically or immediately with Ctrl + Delete / Esc. Protected system screens and recovery controls remain available.'
             : 'In your browser, Farfield can cover only its own page during Look Away and Walk Away. It cannot lock other apps.'}
           {' '}Dismiss at any time; this never changes the shared timer. The local shield is capped at 60 seconds for Look Away and 15 minutes for Walk Away.
         </p>

@@ -97,6 +97,12 @@ test('only Ctrl+Delete, Ctrl+Backspace, or Escape on focused window',()=>{
   assert.equal(isOverrideKey({type:'keyDown',key:'Delete',control:true}),true)
   assert.equal(isOverrideKey({type:'keyDown',key:'Backspace',control:true}),true)
   assert.equal(isOverrideKey({type:'keyDown',key:'Escape'}),true)
+  // Never consume emergency or task-switch/system shortcut combinations.
+  assert.equal(isOverrideKey({type:'keyDown',key:'Delete',control:true,alt:true}),false)
+  assert.equal(isOverrideKey({type:'keyDown',key:'Escape',meta:true,alt:true}),false)
+  assert.equal(isOverrideKey({type:'keyDown',key:'Escape',alt:true}),false)
+  assert.equal(isOverrideKey({type:'keyDown',key:'Escape',control:true}),false)
+  assert.equal(isOverrideKey({type:'keyDown',key:'Delete',control:true,shift:true}),false)
   assert.equal(isOverrideKey({type:'keyDown',key:'Delete'}),false)
   assert.equal(isOverrideKey({type:'keyUp',key:'Escape'}),false)
   assert.equal(isOverrideKey({type:'keyDown',key:'Escape',isAutoRepeat:true}),false)

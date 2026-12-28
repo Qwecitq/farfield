@@ -50,9 +50,12 @@ feature where supported.
 
 Enable Break Shield on the desktop device in Farfield settings. The setting
 defaults off and is not shared with paired devices. During a trusted active
-look-away or walk-away break, Farfield can cover each connected display's
-work area with a foreground overlay. This is **not an operating-system lock
-or freeze**: task switching, secure OS controls, and force-quit are available.
+look-away or walk-away break, Farfield can visually cover each connected display's full bounds, including
+the ordinary menu bar, Dock or taskbar where supported on macOS and Windows.
+If that full-display coverage is unavailable, Farfield safely falls back to
+the work-area overlay or releases it. This is **not an operating-system lock
+or freeze**: task switching, secure OS controls, and force-quit remain
+available. Protected system surfaces may stay visible.
 There is no administrator/accessibility permission or global keyboard hook.
 Only one desktop companion instance can own the local profile at a time; a
 second launch dismisses the existing overlay rather than leaving a second one.
@@ -63,7 +66,8 @@ to dismiss all overlays without changing a shared timer. An active trusted
 break automatically releases when its remaining time reaches zero. The
 native safety limit is 60 seconds for look-away and 15 minutes for walk-away
 even if a longer custom break is configured. Ordinary app switching, main-window minimization and Dock/taskbar work-area
-changes no longer cancel an otherwise healthy active break. Pause, renderer
+changes no longer cancel an otherwise healthy active break or shrink its
+accepted full-display coverage. Pause, renderer
 loss, missing heartbeats for five seconds, genuine display topology changes,
 sleep, close, or room uncertainty release the overlay. A longer configured
 break continues on the primary timer after the native safety cap releases

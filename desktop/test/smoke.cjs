@@ -18,7 +18,7 @@ const { configureSession } = require(path.join(sourceRoot,'local-session.cjs'))
 const { ShieldController } = require(path.join(sourceRoot,'shield.cjs'))
 const { FloatTimerWindow } = require(path.join(sourceRoot,'float-window.cjs'))
 const { wirePrimaryLifecycle } = require(path.join(sourceRoot,'primary-lifecycle.cjs'))
-const { overlayGeometry, refitOverlayWorkArea } = require(path.join(sourceRoot,'overlay-geometry.cjs'))
+const { overlayGeometry, preferredOverlayCoverage, overlayRect, configureOverlayCoverage, refitOverlayWorkArea } = require(path.join(sourceRoot,'overlay-geometry.cjs'))
 const { performance } = require('node:perf_hooks')
 const profile = fs.mkdtempSync(path.join(os.tmpdir(),'farfield-desktop-smoke-'))
 app.setPath('userData',profile)
@@ -144,10 +144,18 @@ app.whenReady().then(async () => {
   const display=screen.getPrimaryDisplay()
   const geometry=overlayGeometry(display)
   if(!geometry)throw Error('test runner reported invalid display geometry')
-  refitWindow=new BrowserWindow({show:false,frame:false,width:120,height:80,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}})
-  const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[refitWindow,geometry]])}) && !refitWindow.isVisible()
+  refitWindow=new BrowserWindow({
+    ...overlayRect(geometry, preferredOverlayCoverage()),show:false,frame:false,
+    resizable:false,movable:false,fullscreenable:false,alwaysOnTop:true,skipTaskbar:true,
+    webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}})
+  const coverage=configureOverlayCoverage(refitWindow,geometry)
+  const expectedCoverage=preferredOverlayCoverage()
+  const fullCoverageOk=coverage.coverage===expectedCoverage &&
+    ['x','y','width','height'].every(key=>refitWindow.getBounds()[key]===overlayRect(geometry,expectedCoverage)[key]) &&
+    refitWindow.isAlwaysOnTop() && !refitWindow.isVisible()
+  const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[refitWindow,coverage]])}) && !refitWindow.isVisible()
   refitWindow.destroy();refitWindow=null
-  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
-  if(!miniOk || !actualUiMirror || !refitOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
+  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenFullDisplayCoverage:fullCoverageOk,acceptedOverlayCoverage:coverage.coverage,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  if(!miniOk || !actualUiMirror || !fullCoverageOk || !refitOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(floating)floating.close(); if(refitWindow&&!refitWindow.isDestroyed())refitWindow.destroy(); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})

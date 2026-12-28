@@ -30,6 +30,11 @@ describe('local shield guard', () => {
   it('only handles escape or Ctrl + Delete/Backspace', () => {
     for (const key of ['Delete','Backspace']) { expect(isShieldOverrideKey({ key, ctrlKey: true })).toBe(true); expect(isShieldOverrideKey({ key, ctrlKey: false })).toBe(false) }
     expect(isShieldOverrideKey({ key: 'Escape', ctrlKey: false })).toBe(true)
+    expect(isShieldOverrideKey({key:'Delete',ctrlKey:true,altKey:true})).toBe(false)
+    expect(isShieldOverrideKey({key:'Escape',ctrlKey:false,metaKey:true,altKey:true})).toBe(false)
+    expect(isShieldOverrideKey({key:'Escape',ctrlKey:false,altKey:true})).toBe(false)
+    expect(isShieldOverrideKey({key:'Escape',ctrlKey:true})).toBe(false)
+    expect(isShieldOverrideKey({key:'Delete',ctrlKey:true,shiftKey:true})).toBe(false)
     expect(isShieldOverrideKey({ key: 'r', ctrlKey: true })).toBe(false)
   })
 })

@@ -33,7 +33,10 @@ function parseShieldRequest(input) {
 
 function isOverrideKey(input) {
   if (!input || input.type !== 'keyDown' || input.isAutoRepeat) return false
-  return input.key === 'Escape' ||
+  // Only the requested focused-window override keys. Never consume system
+  // combinations such as Ctrl+Alt+Delete or Cmd+Option+Escape.
+  if (input.alt || input.meta || input.shift) return false
+  return (!input.control && input.key === 'Escape') ||
     (Boolean(input.control) && (input.key === 'Delete' || input.key === 'Backspace'))
 }
 

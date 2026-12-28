@@ -24,8 +24,10 @@ export function boundedShieldDuration(phase: ShieldPhase, remainingMs: number): 
   return Math.max(0, Math.floor(Math.min(remainingMs, phase === 'lookAway' ? 60_000 : 900_000)))
 }
 
-export function isShieldOverrideKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey'>): boolean {
-  return event.key === 'Escape' || (event.ctrlKey && (event.key === 'Delete' || event.key === 'Backspace'))
+export function isShieldOverrideKey(event: Pick<KeyboardEvent, 'key' | 'ctrlKey'> & Partial<Pick<KeyboardEvent, 'altKey' | 'metaKey' | 'shiftKey'>>): boolean {
+  // Preserve OS/browser shortcuts, including secure attention combinations.
+  if (event.altKey || event.metaKey || event.shiftKey) return false
+  return (!event.ctrlKey && event.key === 'Escape') || (event.ctrlKey && (event.key === 'Delete' || event.key === 'Backspace'))
 }
 
 // A fresh canonical observation is required for paired devices. A known

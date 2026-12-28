@@ -10,7 +10,7 @@ const { configureSession } = require('./local-session.cjs')
 const { claimSingleInstance } = require('./single-instance.cjs')
 const { FloatTimerWindow } = require('./float-window.cjs')
 const { wirePrimaryLifecycle } = require('./primary-lifecycle.cjs')
-const { overlayGeometry, refitOverlayWorkArea } = require('./overlay-geometry.cjs')
+const { overlayGeometry, preferredOverlayCoverage, overlayRect, configureOverlayCoverage, refitOverlayWorkArea } = require('./overlay-geometry.cjs')
 
 const PARTITION = 'persist:farfield-desktop-v1'
 const OVERLAY_URL = pathToFileURL(path.join(__dirname, 'overlay.html')).href
@@ -70,10 +70,11 @@ function showOverlays() {
   for (const display of displays) {
     const geometry = overlayGeometry(display)
     if (!geometry) throw Error('invalid display geometry')
-    // Use the work area, not OS-exclusive fullscreen or global input hooks.
-    // Taskbar/Dock/menu and operating-system recovery shortcuts remain available.
+    // The existing opt-in shield covers the full display visually where the
+    // platform permits. No exclusive fullscreen, kiosk mode or global input
+    // hooks. Protected OS surfaces and recovery shortcuts remain OS-controlled.
     const window = new BrowserWindow({
-      ...geometry.workArea,
+      ...overlayRect(geometry, preferredOverlayCoverage()),
       show: false, frame: false, resizable: false, movable: false,
       fullscreenable: false, alwaysOnTop: true, skipTaskbar: true,
       backgroundColor: '#101b1a', webPreferences: {
@@ -84,11 +85,10 @@ function showOverlays() {
       },
     })
     overlays.add(window)
-    overlayRecords.set(window, geometry)
     denyNavigation(window, value => value === OVERLAY_URL)
     listenForOverride(window)
-    window.setAlwaysOnTop(true, 'floating')
     if (process.platform === 'darwin') window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    overlayRecords.set(window, configureOverlayCoverage(window, geometry))
     window.on('closed', () => {
       // Closing even one overlay intentionally dismisses all of them.
       overlayRecords.delete(window)
