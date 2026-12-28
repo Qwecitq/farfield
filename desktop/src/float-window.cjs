@@ -32,9 +32,16 @@ class FloatTimerWindow {
 
   showIfAllowed() {
     const window = this.window
-    if (!window || window.isDestroyed() || !this.ready || !this.present || this.suspended) return
-    if (window.isMinimized()) window.restore()
-    window.showInactive()
+    if (!window || window.isDestroyed()) return false
+    if (!this.ready || !this.present || this.suspended) return true
+    try {
+      if (window.isMinimized()) window.restore()
+      window.showInactive()
+      return true
+    } catch {
+      this.close(window)
+      return false
+    }
   }
 
   async show(raw) {
@@ -43,8 +50,7 @@ class FloatTimerWindow {
     this.state.set(snapshot)
     if (this.window && !this.window.isDestroyed()) {
       if (this.suspended) this.restoreAfterShield = true
-      this.showIfAllowed()
-      return true
+      return this.showIfAllowed()
     }
     let window
     try {
@@ -84,8 +90,7 @@ class FloatTimerWindow {
       this.ready = true
       this.publish(this.state.current())
       if (this.suspended) this.restoreAfterShield = true
-      this.showIfAllowed()
-      return true
+      return this.showIfAllowed()
     } catch {
       if (window) this.close(window)
       else this.state.clear()
@@ -111,14 +116,16 @@ class FloatTimerWindow {
     this.suspended = suspended
     const window = this.window
     if (!window || window.isDestroyed()) return
-    if (suspended) {
-      this.restoreAfterShield = !window.isMinimized() && (window.isVisible() || !this.ready)
-      window.hide()
-    } else {
-      const restore = this.restoreAfterShield
-      this.restoreAfterShield = false
-      if (restore) this.showIfAllowed()
-    }
+    try {
+      if (suspended) {
+        this.restoreAfterShield = !window.isMinimized() && (window.isVisible() || !this.ready)
+        window.hide()
+      } else {
+        const restore = this.restoreAfterShield
+        this.restoreAfterShield = false
+        if (restore) this.showIfAllowed()
+      }
+    } catch { this.close(window) }
   }
 
   clear() { this.state.clear() }
@@ -129,8 +136,13 @@ class FloatTimerWindow {
     this.ready = false
     this.restoreAfterShield = false
     this.state.clear()
-    if (!window.isDestroyed()) window.destroy()
-    this.onClosed()
+    try {
+      if (!window.isDestroyed()) window.destroy()
+    } catch {
+      // Never let an optional mini window fault disrupt the primary shield.
+      try { window.hide() } catch { /* already destroyed */ }
+    }
+    try { this.onClosed() } catch { /* primary already unavailable */ }
     return true
   }
 

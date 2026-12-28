@@ -31,7 +31,7 @@ app.whenReady().then(async () => {
   const ses = await configureSession({partition:'persist:smoke',dist,getMainWindow:()=>window})
   window = new BrowserWindow({show:false,webPreferences:{
     session:ses,preload:path.join(sourceRoot,'preload.cjs'),
-    sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,
+    sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,backgroundThrottling:false,
   }})
   // Use the production controller and sender checks, but inert start/stop
   // callbacks: this exercises real IPC without ever creating OS overlays.
@@ -110,6 +110,36 @@ app.whenReady().then(async () => {
   const miniOk=first.phase==='Look away' && first.node==='undefined' && repeated && sameWindow &&
     subsequent.phase==='Paused · Sync uncertain' && !invalid && fresh && stale.phase==='Timer unavailable' &&
     !floating.window && floatClosed===1 && closeEvents===1
+  // Exercise the actual bundled App button and its authoritative update hook.
+  // All windows remain hidden; the test profile is unpaired and room-free.
+  const click=label=>window.webContents.executeJavaScript(`(()=>{
+    const button=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(label)})
+    if(!button) return false
+    button.click();return true
+  })()`)
+  const waitFor=async condition=>{
+    const until=Date.now()+6000
+    while(Date.now()<until){const result=await condition();if(result)return result;await new Promise(r=>setTimeout(r,50))}
+    throw Error('native float UI did not reach expected state')
+  }
+  const actualFloatButton=await click('Float timer')
+  if(!actualFloatButton)throw Error('native Float timer button missing')
+  await waitFor(()=>floating.window && floating.ready)
+  const uiMini=floating.window
+  if(uiMini.isVisible())throw Error('UI test mini unexpectedly visible')
+  const readUiMini=()=>uiMini.webContents.executeJavaScript(`({time:document.getElementById('time').textContent,phase:document.getElementById('phase').textContent})`)
+  const idleUi=await waitFor(async()=>{const v=await readUiMini();return v.phase==='Ready'&&v.time!=='--:--'?v:false})
+  if(!await click('Start'))throw Error('primary Start button missing')
+  await waitFor(async()=>{const v=await readUiMini();return v.phase==='Until eye rest'})
+  const actualTick=await waitFor(async()=>{const v=await readUiMini();return v.time!==idleUi.time?v:false})
+  if(!await click('Pause'))throw Error('primary Pause button missing')
+  const pausedUi=await waitFor(async()=>{const v=await readUiMini();return v.phase==='Paused'?v:false})
+  if(!await click('Log'))throw Error('primary navigation missing')
+  await new Promise(r=>setTimeout(r,700))
+  const retainedUi=await readUiMini()
+  const actualUiMirror=actualTick.time!==idleUi.time && retainedUi.phase==='Paused' && retainedUi.time===pausedUi.time && floating.window===uiMini
+  await uiMini.webContents.executeJavaScript("document.getElementById('close').click()").catch(()=>{})
+  await waitFor(()=>floating.window===null)
   // The actual same-display work-area refit adapter on a hidden window.
   const display=screen.getPrimaryDisplay()
   const geometry=overlayGeometry(display)
@@ -117,7 +147,7 @@ app.whenReady().then(async () => {
   refitWindow=new BrowserWindow({show:false,frame:false,width:120,height:80,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}})
   const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[refitWindow,geometry]])}) && !refitWindow.isVisible()
   refitWindow.destroy();refitWindow=null
-  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
-  if(!miniOk || !refitOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
+  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  if(!miniOk || !actualUiMirror || !refitOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(floating)floating.close(); if(refitWindow&&!refitWindow.isDestroyed())refitWindow.destroy(); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})

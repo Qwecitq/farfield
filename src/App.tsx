@@ -127,6 +127,9 @@ function FocusView({ app, floatSupported, openFloatTimer, floatError }: { app: R
       />
       <div className="countdown tabular">{formatCountdown(remaining)}</div>
       <div className="caption">{caption}</div>
+      {app.store.settings.breakShieldEnabled && (session.profile.microDurationSec > 60 || session.profile.macroDurationMin > 15) && (
+        <p className="muted" role="note">This preset includes a longer break than the shield safety limit (60 seconds Look Away or 15 minutes Walk Away). Your timer continues after the shield closes.</p>
+      )}
       <div className="controls">
         <button className="btn primary" onClick={() => void app.toggle()}>
           {idle ? 'Start' : paused ? 'Resume' : 'Pause'}
@@ -265,6 +268,9 @@ function ProfilesView({ app }: { app: ReturnType<typeof useFarfield> }) {
             />
           </label>
         </div>
+        {(draft.microDurationSec > 60 || draft.macroDurationMin > 15) && (
+          <p className="muted" role="note">Break Shield covers at most 60 seconds for Look Away or 15 minutes for Walk Away. A longer configured timer continues after the shield automatically closes.</p>
+        )}
         <div className="row">
           <label className="field">
             <span>Reminder style</span>
@@ -695,7 +701,7 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
         <p>1. Host the relay, then paste its address above and check the connection.</p>
         <p>2. Create a pairing code on the first device and join from the Mac, PC, or phone.</p>
         <p>3. On iPhone or iPad, add Farfield to the Home Screen before enabling notifications.</p>
-        <p>4. On a desktop browser, install the web app. Where the browser supports it, use Float timer to keep the countdown visible.</p>
+        <p>4. In the desktop companion, choose Float timer in Focus to keep the current countdown above other apps. In a supporting desktop browser, Float timer uses the browser’s picture-in-picture window.</p>
       </div>
     </section>
   )

@@ -59,4 +59,20 @@ describe('actual Farfield interface with optional break shield',()=>{
   await act(async()=>new Promise(resolve=>setTimeout(resolve,650)))
   expect(update.mock.calls.length).toBe(count)
  })
+ it('warns explicitly when an enabled shield preset lasts beyond the local safety cap',()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}',{status:404})))
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  const store=defaultStore()
+  const profile={...store.profiles[0],id:'long-test',name:'Long custom break',builtIn:false,microDurationSec:90,macroDurationMin:20}
+  store.customProfiles=[profile]
+  store.settings.activeProfileId=profile.id
+  store.settings.breakShieldEnabled=true
+  saveStore(store)
+  render(createElement(App))
+  expect(screen.getByText(/Your timer continues after the shield closes/)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button',{name:'Workflows'}))
+  expect(screen.getByText(/A longer configured timer continues after the shield automatically closes/)).toBeTruthy()
+ })
+
 })

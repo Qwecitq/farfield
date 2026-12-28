@@ -81,3 +81,13 @@ test('hidden integration flag never displays a window; close IPC only local mini
   assert.equal(floating.closeFrom({sender:win.webContents,senderFrame:frame}),true)
   assert.equal(closed(),1)
 })
+
+test('optional mini window failure closes it without throwing into the primary shield',async()=>{
+  const {floating,closed}=setup()
+  await floating.show(snap())
+  const win=floating.window
+  win.hide=()=>{throw Error('window manager unavailable')}
+  assert.doesNotThrow(()=>floating.setSuspended(true))
+  assert.equal(floating.window,null)
+  assert.equal(closed(),1)
+})
