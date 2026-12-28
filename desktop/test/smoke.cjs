@@ -25,10 +25,13 @@ app.setPath('userData',profile)
 app.disableHardwareAcceleration()
 if (process.platform === 'darwin') app.setActivationPolicy('accessory')
 let window, floating, refitWindow
+const stage = name => console.log('[farfield-smoke stage]', name)
 const timeout = setTimeout(() => { console.error('Desktop smoke timed out.'); app.exit(1) }, 45_000)
-app.on('quit', () => { clearTimeout(timeout); try { fs.rmSync(profile,{recursive:true,force:true}) } catch {} })
+app.on('quit', () => { stage('quit event: cleanup begin'); clearTimeout(timeout); try { fs.rmSync(profile,{recursive:true,force:true}) } catch {}; stage('quit event: cleanup end') })
 app.whenReady().then(async () => {
+  stage('ready: configure isolated session')
   const ses = await configureSession({partition:'persist:smoke',dist,getMainWindow:()=>window})
+  stage('create hidden primary')
   window = new BrowserWindow({show:false,webPreferences:{
     session:ses,preload:path.join(sourceRoot,'preload.cjs'),
     sandbox:true,contextIsolation:true,nodeIntegration:false,webSecurity:true,devTools:false,backgroundThrottling:false,
@@ -50,7 +53,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('farfield:float-update',(event,snapshot)=>
     isTopFrame(event,window) && trustedRoute(event.senderFrame.url) && floating.update(snapshot))
   ipcMain.on('farfield:float-close',event=>floating.closeFrom(event))
+  stage('load hidden primary bundle')
   await window.loadURL(APP_URL)
+  stage('primary loaded: test IPC and relay')
   const result=await window.webContents.executeJavaScript(`(async ()=>{
     const app = document.getElementById('root')
     const until=Date.now()+10000
@@ -72,6 +77,7 @@ app.whenReady().then(async () => {
     return {rendered:app.childNodes.length>0,bridge:typeof bridge?.setBreakShield==='function',
       inactive,accepted,retired,replayRejected,node:typeof window.require,relay}
   })()`)
+  stage('shield replay and bridge completed')
   // Exercise the real float preload and document via trusted main IPC.
   const show=await window.webContents.executeJavaScript(`(async()=>{
     const bridge=window.farfieldDesktop
@@ -79,6 +85,7 @@ app.whenReady().then(async () => {
     window.__floatUnsubscribe=bridge.onFloatTimerClosed(()=>window.__floatCloseEvents++)
     return bridge.showFloatTimer({remainingMs:20000,phase:'micro_break',uncertain:false})
   })()`)
+  stage('open hidden floating timer complete')
   const mini=floating.window, miniId=mini?.id
   if(!show || !mini || mini.isVisible()) throw Error('native floating window not hidden')
   async function readMini(expected) {
@@ -110,6 +117,7 @@ app.whenReady().then(async () => {
   const miniOk=first.phase==='Look away' && first.node==='undefined' && repeated && sameWindow &&
     subsequent.phase==='Paused · Sync uncertain' && !invalid && fresh && stale.phase==='Timer unavailable' &&
     !floating.window && floatClosed===1 && closeEvents===1
+  stage('direct float snapshots/dismiss complete')
   // Exercise the actual bundled App button and its authoritative update hook.
   // All windows remain hidden; the test profile is unpaired and room-free.
   const click=label=>window.webContents.executeJavaScript(`(()=>{
@@ -140,23 +148,44 @@ app.whenReady().then(async () => {
   const actualUiMirror=actualTick.time!==idleUi.time && retainedUi.phase==='Paused' && retainedUi.time===pausedUi.time && floating.window===uiMini
   await uiMini.webContents.executeJavaScript("document.getElementById('close').click()").catch(()=>{})
   await waitFor(()=>floating.window===null)
+  stage('actual App float mirror complete')
   // The actual same-display work-area refit adapter on a hidden window.
   const display=screen.getPrimaryDisplay()
   const geometry=overlayGeometry(display)
   if(!geometry)throw Error('test runner reported invalid display geometry')
+  stage('construct hidden full-display window')
   refitWindow=new BrowserWindow({
     ...overlayRect(geometry, preferredOverlayCoverage()),show:false,frame:false,
     resizable:false,movable:false,fullscreenable:false,alwaysOnTop:true,skipTaskbar:true,
     webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}})
-  const coverage=configureOverlayCoverage(refitWindow,geometry)
+  stage('hidden full-display window constructed')
+  // Trace the existing production adapter's calls to the real hidden native
+  // window, without modifying their arguments, order or implementation.
+  const traceWindow={}
+  for (const method of ['setAlwaysOnTop','setBounds','getBounds','isAlwaysOnTop','isDestroyed']) {
+    traceWindow[method]=(...args)=>{
+      stage('native '+method+' begin')
+      const value=refitWindow[method](...args)
+      stage('native '+method+' end')
+      return value
+    }
+  }
+  stage('configure full-display coverage begin')
+  const coverage=configureOverlayCoverage(traceWindow,geometry)
+  stage('configure full-display coverage end')
   const expectedCoverage=preferredOverlayCoverage()
   const fullCoverageOk=coverage.coverage===expectedCoverage &&
     ['x','y','width','height'].every(key=>refitWindow.getBounds()[key]===overlayRect(geometry,expectedCoverage)[key]) &&
     refitWindow.isAlwaysOnTop() && !refitWindow.isVisible()
-  const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[refitWindow,coverage]])}) && !refitWindow.isVisible()
+  stage('work-area refit begin')
+  const refitOk=refitOverlayWorkArea({display,changedMetrics:['workArea'],records:new Map([[traceWindow,coverage]])}) && !refitWindow.isVisible()
+  stage('work-area refit end')
+  stage('destroy hidden full-display begin')
   refitWindow.destroy();refitWindow=null
+  stage('destroy hidden full-display end')
   // Rehearse upgrading a prior native work-area opt-in in the isolated
   // hidden profile only. The published app must never auto-enable full cover.
+  stage('upgrade migration: write isolated legacy profile')
   const legacy=await window.webContents.executeJavaScript(`(()=>{
     const raw=JSON.parse(localStorage.getItem('farfield.v1'))
     raw.settings.breakShieldEnabled=true
@@ -166,7 +195,9 @@ app.whenReady().then(async () => {
     localStorage.setItem('farfield.v1',JSON.stringify(raw))
     return {deviceId:raw.device.deviceId,volume:raw.settings.alertVolume}
   })()`)
+  stage('upgrade migration: reload begin')
   await window.loadURL(APP_URL)
+  stage('upgrade migration: reload end')
   await waitFor(()=>window.webContents.executeJavaScript(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='Review and re-enable Break Shield')`))
   const migrated=await waitFor(async()=>{
     const state=await window.webContents.executeJavaScript(`JSON.parse(localStorage.getItem('farfield.v1'))`)
@@ -185,15 +216,18 @@ app.whenReady().then(async () => {
     return settings.breakShieldEnabled && settings.nativeShieldCoverageConsentVersion===1 && !settings.nativeShieldNeedsReenable
   })
   await window.loadURL(APP_URL)
+  stage('upgrade migration: explicit consent/reload begin')
   const retainedConsent=await waitFor(()=>window.webContents.executeJavaScript(`(()=>{
     const raw=JSON.parse(localStorage.getItem('farfield.v1'))
     return !!document.getElementById('root').childNodes.length && raw.settings.breakShieldEnabled &&
       raw.settings.nativeShieldCoverageConsentVersion===1 && !raw.settings.nativeShieldNeedsReenable &&
       !document.body.textContent.includes('previous desktop shield was switched off')
   })()`))
+  stage('upgrade migration: explicit consent/reload end')
   const migrationOk=enabled && retainedConsent && migrated.device.deviceId===legacy.deviceId &&
     migrated.settings.alertVolume===legacy.volume && armed===1
   console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenFullDisplayCoverage:fullCoverageOk,nativeUpgradeRequiresReenable:migrationOk,acceptedOverlayCoverage:coverage.coverage,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
   if(!miniOk || !actualUiMirror || !fullCoverageOk || !refitOk || !migrationOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
-  window.destroy(); app.exit(0)
+  stage('destroy hidden primary begin')
+  window.destroy(); stage('destroy hidden primary end, app.exit'); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(floating)floating.close(); if(refitWindow&&!refitWindow.isDestroyed())refitWindow.destroy(); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})

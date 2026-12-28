@@ -35,6 +35,7 @@ jobs:
       - name: Verify one desktop profile owner
         run: npm run smoke:instance --prefix desktop
       - name: Hidden packaged app verification on macOS
+        timeout-minutes: 3
         if: runner.os == 'macOS'
         shell: bash
         run: |
@@ -42,6 +43,7 @@ jobs:
           test -s "$FARFIELD_SMOKE_ASAR"
           FARFIELD_SMOKE_SKIP_HEALTH=1 npm run smoke --prefix desktop
       - name: Hidden packaged app verification on Windows
+        timeout-minutes: 3
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
