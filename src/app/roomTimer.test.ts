@@ -267,6 +267,31 @@ describe('Farfield application hook room synchronization', () => {
   }finally{hook.unmount()}
  })
 
+
+ it('supports browser fetch with a strict Window receiver when creating and synchronizing a room',async()=>{
+  const remote=terminalRelay()
+  // Native WebKit rejects fetch invoked on the RoomTimerClient or relay
+  // transport object. Model this receiver check in our ordinary hook tests.
+  const strictFetch:typeof fetch=function(this:unknown,input,init){
+   if(this!==globalThis && this!==undefined) throw new TypeError('Can only call Window.fetch on instances of Window')
+   return remote.fetcher(input,init)
+  }
+  vi.stubGlobal('fetch',strictFetch)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,relayUrl:auth.relayUrl}})
+  const hook=renderHook(()=>useFarfield())
+  try{
+   await act(async()=>{await hook.result.current.createPairing()})
+   await waitFor(()=>expect(hook.result.current.roomSyncStatus).toBe('synced'))
+   expect(remote.writes).toBe(1)
+   await waitFor(()=>expect(hook.result.current.lease?.role).toBe('primary'),{timeout:5000})
+   await act(async()=>hook.result.current.toggle())
+   await waitFor(()=>expect(hook.result.current.session.phase).toBe('focus'))
+   expect(remote.writes).toBe(2)
+  }finally{hook.unmount()}
+ })
+
  it('unpaired start/pause/reset stays local and makes no timer writes',async()=>{
   const remote=terminalRelay()
   vi.stubGlobal('fetch', remote.fetcher)

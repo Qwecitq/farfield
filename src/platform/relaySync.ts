@@ -32,7 +32,9 @@ export class RelaySyncTransport implements SyncTransport {
   private authoritative = false
 
   constructor(self: DeviceIdentity, auth: RelayAuth, fetcher = fetch, clock = () => Date.now()) {
-    this.fetcher = fetcher
+    // WebKit requires the native Window.fetch receiver, even when passed as
+    // a callback. Binding also keeps test transports independent of this class.
+    this.fetcher = fetcher.bind(globalThis)
     this.clock = clock
     this.self = self
     this.auth = auth

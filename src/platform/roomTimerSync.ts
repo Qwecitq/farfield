@@ -24,7 +24,9 @@ export class RoomTimerClient {
   private readonly pendingAlertOperations = new Map<string, string>()
 
   constructor(auth: RelayAuth, fetcher = fetch, clock = () => Date.now()) {
-    this.fetcher = fetcher
+    // WebKit requires the native Window.fetch receiver, even when passed as
+    // a callback. Binding also keeps test transports independent of this class.
+    this.fetcher = fetcher.bind(globalThis)
     this.clock = clock
     this.url = auth.relayUrl.replace(/\/$/, '') + '/v1/timer'
     this.headers = {
