@@ -7,6 +7,7 @@ const { pathToFileURL } = require('node:url')
 const { ShieldController, isOverrideKey } = require('./shield.cjs')
 const { APP_URL, trustedRoute, isTopFrame } = require('./paths.cjs')
 const { configureSession } = require('./local-session.cjs')
+const { claimSingleInstance } = require('./single-instance.cjs')
 
 const PARTITION = 'persist:farfield-desktop-v1'
 const OVERLAY_URL = pathToFileURL(path.join(__dirname, 'overlay.html')).href
@@ -116,38 +117,50 @@ async function createMain() {
   await mainWindow.loadURL(APP_URL)
 }
 
-ipcMain.handle('farfield:break-shield', (event, request) => {
-  if (!isTopFrame(event, mainWindow) || !trustedRoute(event.senderFrame.url)) return false
-  return shield.apply(request)
+// A second launch is a user-access recovery path, never a second overlay
+// controller. If the shield is active, fail open before focusing the main app.
+const primaryInstance = claimSingleInstance(app, () => {
+  if (shield.current) shield.override()
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.focus()
+  }
 })
 
-ipcMain.on('farfield:overlay-override', event => {
-  for (const window of overlays) {
-    if (isTopFrame(event, window) && event.senderFrame.url === OVERLAY_URL) {
-      shield.override()
-      return
+if (primaryInstance) {
+  ipcMain.handle('farfield:break-shield', (event, request) => {
+    if (!isTopFrame(event, mainWindow) || !trustedRoute(event.senderFrame.url)) return false
+    return shield.apply(request)
+  })
+
+  ipcMain.on('farfield:overlay-override', event => {
+    for (const window of overlays) {
+      if (isTopFrame(event, window) && event.senderFrame.url === OVERLAY_URL) {
+        shield.override()
+        return
+      }
     }
-  }
-})
+  })
 
-app.whenReady().then(async () => {
-  // The main-process timer continues even if a renderer is frozen or lost.
-  watchdog = setInterval(() => shield.tick(), 100)
-  screen.on('display-added', () => shield.override())
-  screen.on('display-removed', () => shield.override())
-  screen.on('display-metrics-changed', () => shield.override())
-  powerMonitor.on('suspend', () => shield.release(true))
-  powerMonitor.on('lock-screen', () => shield.release(true))
-  try { await createMain() }
-  catch (error) {
-    // Don't print requests or pairing secrets into logs on errors.
-    console.error('Farfield desktop could not initialize its bundled app.')
+  app.whenReady().then(async () => {
+    // The main-process timer continues even if a renderer is frozen or lost.
+    watchdog = setInterval(() => shield.tick(), 100)
+    screen.on('display-added', () => shield.override())
+    screen.on('display-removed', () => shield.override())
+    screen.on('display-metrics-changed', () => shield.override())
+    powerMonitor.on('suspend', () => shield.release(true))
+    powerMonitor.on('lock-screen', () => shield.release(true))
+    try { await createMain() }
+    catch (error) {
+      // Don't print requests or pairing secrets into logs on errors.
+      console.error('Farfield desktop could not initialize its bundled app.')
+      shield.release(true)
+      app.quit()
+    }
+  })
+  app.on('before-quit', () => {
+    clearInterval(watchdog)
     shield.release(true)
-    app.quit()
-  }
-})
-app.on('before-quit', () => {
-  clearInterval(watchdog)
-  shield.release(true)
-})
-app.on('window-all-closed', () => app.quit())
+  })
+  app.on('window-all-closed', () => app.quit())
+}

@@ -10,6 +10,7 @@ const path = require('node:path')
 // pinned Electron runtime, instead of a source checkout. This never launches
 // the real visible app or overlays.
 const archive = process.env.FARFIELD_SMOKE_ASAR
+const skipHealth = process.env.FARFIELD_SMOKE_SKIP_HEALTH === '1'
 const sourceRoot = archive ? path.join(path.resolve(archive), 'src') : path.resolve(__dirname, '../src')
 const dist = archive ? path.join(path.resolve(archive), 'dist') : path.resolve(__dirname, '../../dist')
 const { APP_URL, trustedRoute, isTopFrame } = require(path.join(sourceRoot,'paths.cjs'))
@@ -42,8 +43,11 @@ app.whenReady().then(async () => {
     while(!app.childNodes.length && Date.now()<until) await new Promise(r=>setTimeout(r,100))
     let relay = null
     try {
+      if (${JSON.stringify(skipHealth)}) relay={skipped:true}
+      else {
       const response=await fetch('https://farfield-relay.qwecitq.workers.dev/health',{signal:AbortSignal.timeout(8000)})
       relay={status:response.status,ok:response.ok,body:await response.json()}
+      }
     } catch(e) { relay={error:e.name} }
     const bridge = window.farfieldDesktop
     const inactive = await bridge?.setBreakShield({active:false})
@@ -54,7 +58,7 @@ app.whenReady().then(async () => {
     return {rendered:app.childNodes.length>0,bridge:typeof bridge?.setBreakShield==='function',
       inactive,accepted,retired,replayRejected,node:typeof window.require,relay}
   })()`)
-  console.log(JSON.stringify({packaged:Boolean(archive),rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
-  if(!result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || !result.relay?.ok) throw Error('smoke assertions failed')
+  console.log(JSON.stringify({packaged:Boolean(archive),rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  if(!result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
   window.destroy(); app.exit(0)
 }).catch(error=>{console.error('Smoke failed:',error.message); if(window&&!window.isDestroyed())window.destroy(); app.exit(1)})

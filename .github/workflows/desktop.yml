@@ -32,6 +32,23 @@ jobs:
       - run: npm ci --prefix desktop
       - run: npm test --prefix desktop
       - run: npm run package --prefix desktop
+      - name: Verify one desktop profile owner
+        run: npm run smoke:instance --prefix desktop
+      - name: Hidden packaged app verification on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          export FARFIELD_SMOKE_ASAR="$(find desktop/out -path '*/Contents/Resources/app.asar' -print -quit)"
+          test -s "$FARFIELD_SMOKE_ASAR"
+          FARFIELD_SMOKE_SKIP_HEALTH=1 npm run smoke --prefix desktop
+      - name: Hidden packaged app verification on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:FARFIELD_SMOKE_ASAR = (Get-ChildItem desktop/out -Recurse -Filter app.asar | Select-Object -First 1).FullName
+          if (-not (Test-Path $env:FARFIELD_SMOKE_ASAR)) { throw 'Packaged ASAR missing' }
+          $env:FARFIELD_SMOKE_SKIP_HEALTH = '1'
+          npm run smoke --prefix desktop
       - name: Archive Mac app (unsigned or ad-hoc signed; no paid signing)
         if: runner.os == 'macOS'
         shell: bash

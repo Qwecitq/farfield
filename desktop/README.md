@@ -36,6 +36,8 @@ look-away or walk-away break, Farfield can cover each connected display's
 work area with a foreground overlay. This is **not an operating-system lock
 or freeze**: task switching, secure OS controls, and force-quit are available.
 There is no administrator/accessibility permission or global keyboard hook.
+Only one desktop companion instance can own the local profile at a time; a
+second launch dismisses the existing overlay rather than leaving a second one.
 
 Press **Ctrl+Delete** (often Ctrl+Backspace on Mac) or **Escape** while the
 Farfield overlay has focus, or click **End screen overlay now** on any display,
@@ -90,6 +92,7 @@ real renderer protocol in an isolated **hidden** window after building:
 
 ```sh
 npm run smoke --prefix desktop
+npm run smoke:instance --prefix desktop
 ```
 
 The test uses a temporary user profile and does not create a room, display a
