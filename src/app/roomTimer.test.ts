@@ -335,6 +335,49 @@ describe('Farfield application hook room synchronization', () => {
   }finally{hook.unmount()}
  })
 
+ it('healthy native paired break keeps fresh observations while hidden, ticks without RAF, releases on expiry or offline',async()=>{
+  const remote=terminalRelay()
+  vi.stubGlobal('fetch',remote.fetcher)
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  const vis=vi.spyOn(document,'visibilityState','get').mockReturnValue('visible')
+  // Hidden/minimized renderer may suspend animation frames; the one-second fallback must update now.
+  vi.stubGlobal('requestAnimationFrame',vi.fn(()=>1))
+  vi.useFakeTimers()
+  window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}}}
+  const nativeAuth={...auth,relayUrl:'https://farfield-relay.qwecitq.workers.dev'}
+  saveStore({...defaultStore(),settings:{...defaultStore().settings,...nativeAuth,roomRelayUrl:nativeAuth.relayUrl,roomTimerProtocol:1,breakShieldEnabled:true}})
+  await remote.fetcher(nativeAuth.relayUrl+'/v1/rooms',{method:'POST',headers:{'content-type':'application/json','x-room-id':nativeAuth.roomId},body:JSON.stringify({roomId:nativeAuth.roomId,token:nativeAuth.roomToken})})
+  const independent=new RoomTimerClient(nativeAuth,remote.fetcher)
+  const at=Date.now(), seeded=practiceEyeRest(createIdleSession(BUILTIN_PROFILES[0],''),at)
+  expect((await independent.write(0,seeded,at)).status).toBe('ok')
+  const hook=renderHook(()=>useFarfield())
+  try {
+   await act(async()=>vi.advanceTimersByTimeAsync(100))
+   expect(hook.result.current.roomSyncStatus).toBe('synced')
+   expect(hook.result.current.shieldEligible).toBe(true)
+   vis.mockReturnValue('hidden')
+   await act(async()=>document.dispatchEvent(new Event('visibilitychange')))
+   for(let i=0;i<9;i++){
+    await act(async()=>vi.advanceTimersByTimeAsync(2000))
+    expect(hook.result.current.shieldEligible).toBe(true)
+    expect(hook.result.current.floatTimerUncertain).toBe(false)
+   }
+   expect(hook.result.current.remaining).toBeLessThan(3000)
+   await act(async()=>vi.advanceTimersByTimeAsync(3000))
+   expect(hook.result.current.shieldEligible).toBe(false)
+   // New canonical break; real relay outage still releases promptly.
+   const current=await independent.read()
+   if(current.status!=='ok'||!current.observation.envelope.timer)throw new Error('missing canonical state')
+   expect((await independent.write(current.observation.envelope.timer.revision,practiceEyeRest(createIdleSession(BUILTIN_PROFILES[0],''),Date.now()),Date.now())).status).toBe('ok')
+   await act(async()=>vi.advanceTimersByTimeAsync(2200))
+   expect(hook.result.current.shieldEligible).toBe(true)
+   remote.setOnline(false)
+   await act(async()=>vi.advanceTimersByTimeAsync(2200))
+   expect(hook.result.current.shieldEligible).toBe(false)
+   expect(hook.result.current.floatTimerUncertain).toBe(true)
+  }finally{hook.unmount();delete window.farfieldDesktop;vis.mockRestore();vi.useRealTimers()}
+ })
  it('native desktop refuses custom relay credentials and keeps pairing isolated',async()=>{
   const remote=terminalRelay()
   vi.stubGlobal('fetch',remote.fetcher)

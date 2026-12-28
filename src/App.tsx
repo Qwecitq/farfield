@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import { useFarfield } from './app/useFarfield.ts'
+import { useNativeFloatTimer } from './app/useNativeFloatTimer.ts'
 import { useBreakShield } from './app/useBreakShield.ts'
 import { DESKTOP_PAIRING_PAGE, DESKTOP_RELAY_URL, nativeShieldBridge } from './platform/shieldBridge.ts'
 import { downloadText, exportSessionsCsv, exportSessionsJson } from './core/exportLogs.ts'
@@ -98,7 +99,7 @@ function BreakShieldSurface({ shield }: { shield: ReturnType<typeof useBreakShie
   )
 }
 
-function FocusView({ app }: { app: ReturnType<typeof useFarfield> }) {
+function FocusView({ app, floatSupported, openFloatTimer, floatError }: { app: ReturnType<typeof useFarfield>; floatSupported: boolean; openFloatTimer: () => Promise<void>; floatError: string }) {
   const { session, remaining } = app
   const idle = session.phase === 'idle'
   const paused = session.phase === 'paused'
@@ -156,10 +157,11 @@ function FocusView({ app }: { app: ReturnType<typeof useFarfield> }) {
         <button className={app.presenting ? 'active' : ''} onClick={() => app.setPresenting(!app.presenting)}>
           {app.presenting ? 'Presenting · on' : 'Presenting'}
         </button>
-        {app.pipSupported && (
-          <button onClick={() => void openMiniTimer(app)}>Float timer</button>
+        {floatSupported && (
+          <button onClick={() => void openFloatTimer()}>Float timer</button>
         )}
       </div>
+      {floatError && <p className="muted" role="status">{floatError}</p>}
       {idle && (
         <button className="text-btn" style={{ marginTop: '1.2rem' }} onClick={app.practice}>
           Try the eye-rest cue
@@ -732,6 +734,17 @@ async function openMiniTimer(app: ReturnType<typeof useFarfield>) {
 
 export default function App() {
   const app = useFarfield()
+  const nativeFloat = useNativeFloatTimer({
+    remainingMs: Math.max(0, Math.floor(app.remaining)), phase: app.session.phase,
+    uncertain: app.floatTimerUncertain,
+  })
+  const [webFloatError, setWebFloatError] = useState('')
+  const openFloatTimer = async () => {
+    if (nativeFloat.supported) return nativeFloat.show()
+    setWebFloatError('')
+    try { await openMiniTimer(app) }
+    catch { setWebFloatError('Could not open the browser float timer. Check picture-in-picture permissions.') }
+  }
   const shield = useBreakShield({
     enabled: app.store.settings.breakShieldEnabled, eligible: app.shieldEligible,
     breakKey: app.shieldKey, phase: app.shieldPhase, remainingMs: app.remaining,
@@ -763,7 +776,7 @@ export default function App() {
         </nav>
       </header>
       <main className="main" inert={shield.active || undefined}>
-        {app.view === 'focus' && <FocusView app={app} />}
+        {app.view === 'focus' && <FocusView app={app} floatSupported={nativeFloat.supported || (!app.desktopShell && app.pipSupported)} openFloatTimer={openFloatTimer} floatError={nativeFloat.error || webFloatError} />}
         {app.view === 'profiles' && <ProfilesView app={app} />}
         {app.view === 'log' && <LogView app={app} />}
         {app.view === 'platform' && <PlatformView app={app} />}

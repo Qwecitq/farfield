@@ -40,4 +40,23 @@ describe('actual Farfield interface with optional break shield',()=>{
   expect(loadStore().activeSession?.sessionId).toBe(before?.sessionId)
   expect(sent.at(-1)).toMatchObject({active:false,breakId:expect.any(String),generation:expect.any(Number)})
  })
+ it('native Float timer works without browser PiP and stays updated when navigating to another view',async()=>{
+  vi.stubGlobal('fetch',vi.fn(async()=>new Response('{}',{status:404})))
+  vi.stubGlobal('BroadcastChannel',undefined)
+  vi.stubGlobal('matchMedia',vi.fn(()=>({matches:false,addEventListener(){},removeEventListener(){}})))
+  saveStore(defaultStore())
+  const show=vi.fn(async()=>true),update=vi.fn(async()=>true)
+  let close:()=>void=()=>{}
+  window.farfieldDesktop={setBreakShield(){},onShieldOverride(){return ()=>{}},showFloatTimer:show,updateFloatTimer:update,onFloatTimerClosed(cb){close=cb;return ()=>{}}}
+  render(createElement(App))
+  fireEvent.click(screen.getByRole('button',{name:'Float timer'}))
+  await waitFor(()=>expect(show).toHaveBeenCalledWith(expect.objectContaining({phase:'idle',uncertain:false})))
+  fireEvent.click(screen.getByRole('button',{name:'Try the eye-rest cue'}))
+  fireEvent.click(screen.getByRole('button',{name:'Log'}))
+  await waitFor(()=>expect(update).toHaveBeenCalledWith(expect.objectContaining({phase:'micro_break',uncertain:false})),{timeout:1500})
+  await act(async()=>close())
+  const count=update.mock.calls.length
+  await act(async()=>new Promise(resolve=>setTimeout(resolve,650)))
+  expect(update.mock.calls.length).toBe(count)
+ })
 })

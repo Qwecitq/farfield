@@ -350,9 +350,9 @@ export function useFarfield() {
       retry = window.setTimeout(async () => {
         await poll()
         schedule()
-      }, document.visibilityState === 'visible' ? 2000 : 15000)
+      }, desktopShell || document.visibilityState === 'visible' ? 2000 : 15000)
     }
-    const wake = () => { if (document.visibilityState === 'visible') void poll() }
+    const wake = () => { if (desktopShell || document.visibilityState === 'visible') void poll() }
     const online = () => { void poll() }
     void poll()
     schedule()
@@ -366,7 +366,7 @@ export function useFarfield() {
       window.removeEventListener('online', online)
       if (roomConnection.current === connection) roomConnection.current = null
     }
-  }, [pairedRelayUrl, activeRelayUrl, configuredRelay, boundRelay, store.settings.roomId, store.settings.roomToken, handleTimerResult, updateRoomStatus])
+  }, [pairedRelayUrl, activeRelayUrl, configuredRelay, boundRelay, store.settings.roomId, store.settings.roomToken, handleTimerResult, updateRoomStatus, desktopShell])
 
   const changeTimer = useCallback(async (
     transform: (current: SessionState, at: number) => SessionState,
@@ -678,6 +678,7 @@ export function useFarfield() {
     frame = window.requestAnimationFrame(loop)
     const interval = window.setInterval(() => {
       const at = Date.now()
+      setNow(at)
       if (!simulationRef.current.suspended && !simulationRef.current.sleeping) {
         setSession((current) =>
           tickSession(current, at, {
@@ -1041,6 +1042,7 @@ export function useFarfield() {
     now,
     remaining,
     shieldKey, shieldEligible, shieldPhase: shieldPhase(session), shieldContextTrusted, shieldNonBreakObserved, desktopShell,
+    floatTimerUncertain: paired && !freshSharedSnapshot(snapshotTrust) || simulation.suspended || simulation.sleeping,
     view,
     setView,
     simulation,

@@ -1,3 +1,4 @@
+import type { SessionPhase } from '../core/types.ts'
 import type { ShieldRequest } from '../core/breakShield.ts'
 
 export const DESKTOP_RELAY_URL = 'https://farfield-relay.qwecitq.workers.dev'
@@ -8,9 +9,21 @@ export interface NativeShieldBridge {
   onShieldOverride(callback: () => void): () => void
 }
 
+export interface FloatTimerSnapshot {
+  remainingMs: number
+  phase: SessionPhase
+  uncertain: boolean
+}
+
+export interface NativeFloatTimerBridge {
+  showFloatTimer(snapshot: FloatTimerSnapshot): Promise<boolean>
+  updateFloatTimer(snapshot: FloatTimerSnapshot): Promise<boolean>
+  onFloatTimerClosed(callback: () => void): () => void
+}
+
 declare global {
   interface Window {
-    farfieldDesktop?: NativeShieldBridge
+    farfieldDesktop?: NativeShieldBridge & Partial<NativeFloatTimerBridge>
   }
 }
 
@@ -30,4 +43,14 @@ export function sendShieldRequest(request: ShieldRequest): void {
   try {
     void Promise.resolve(nativeShieldBridge()?.setBreakShield(request)).catch(() => undefined)
   } catch { /* native watchdog must fail open */ }
+}
+
+// Optional capability is separate from the shield and only works in the main frame.
+export function nativeFloatTimerBridge(): NativeFloatTimerBridge | undefined {
+  if (typeof window === 'undefined' || !isTopLevelWindow()) return undefined
+  const bridge = window.farfieldDesktop
+  return bridge && typeof bridge.showFloatTimer === 'function' &&
+    typeof bridge.updateFloatTimer === 'function' &&
+    typeof bridge.onFloatTimerClosed === 'function'
+    ? bridge as NativeFloatTimerBridge : undefined
 }
