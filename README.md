@@ -2,7 +2,20 @@
 
 A calm 20-20-20 eye-rest timer for academic and scientific work.
 
-Live demo: [https://qwecitq.github.io/farfield/](https://qwecitq.github.io/farfield/)
+## Download Farfield
+
+**Free for macOS, Windows and the web.**
+
+| Platform | Download |
+| --- | --- |
+| macOS (Apple Silicon: M-series) | [Download for Apple Silicon (.zip)](https://github.com/Qwecitq/farfield/releases/latest/download/Farfield-macOS-arm64.zip) |
+| macOS (Intel) | [Download for Intel Mac (.zip)](https://github.com/Qwecitq/farfield/releases/latest/download/Farfield-macOS-x86_64.zip) |
+| Windows (64-bit, x64) | [Download for Windows (.zip)](https://github.com/Qwecitq/farfield/releases/latest/download/Farfield-Windows-AMD64.zip) |
+| Web (computer, phone or tablet) | [Open Farfield in your browser](https://qwecitq.github.io/farfield/) |
+
+Desktop links download the latest published release. See the [release page and SHA-256 checksums](https://github.com/Qwecitq/farfield/releases/latest) for release notes, source code, and verification files.
+
+**Run the desktop app:** Extract the ZIP, then open Farfield.app (Mac) or Farfield.exe (Windows) from the extracted folder. Keep the Windows app files together. Mac builds are ad-hoc signed, not Apple-notarized; Windows builds are unsigned, so your operating system may warn about unrecognized software. Review the source and verify the checksum before opening. If your device's security policy blocks the desktop app, use the browser version instead. See [desktop installation and verification instructions](desktop/README.md).
 
 Every twenty minutes of screen time, Farfield asks you to look about twenty feet away for twenty seconds. The timer is built for reading, writing, coding, and analysis: quiet enough to leave open, strict enough to keep the habit.
 
@@ -22,9 +35,9 @@ Research presets cover classic 20-20-20, deep reading, coding, manuscript writin
 - Installable PWA, service worker, and a built-in per-room Web Push relay, with an optional custom relay URL
 - Cross-device pairing with a QR code, with a confirmation step that shows the relay address before connecting
 
-## Install
+## Install the web app (PWA)
 
-Farfield is a progressive web app. No app store account is required.
+In addition to the desktop downloads above, Farfield is available as a progressive web app. No app store account is required.
 
 **macOS.** Open Farfield in Chrome or Edge, then use the install icon in the address bar, or File → Add to Dock in Safari. After install, open Farfield from the Dock.
 
