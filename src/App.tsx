@@ -93,6 +93,7 @@ function FocusView({ app }: { app: ReturnType<typeof useFarfield> }) {
   return (
     <section className="focus-stage">
       <div className="mode-name">{session.profile.name}</div>
+      {app.roomSyncMessage && <p className="muted" role="status">{app.roomSyncMessage}</p>}
       <input
         className="task-input"
         value={session.taskLabel}
@@ -409,8 +410,8 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
   const [qrSvg, setQrSvg] = useState('')
 
   const pairingLink =
-    app.store.settings.roomId && app.store.settings.roomToken && app.activeRelayUrl
-      ? `${appRootUrl()}?pair=${encodeURIComponent(app.store.settings.roomId)}&token=${encodeURIComponent(app.store.settings.roomToken)}&relay=${encodeURIComponent(app.activeRelayUrl)}`
+    app.store.settings.roomId && app.store.settings.roomToken && app.pairedRelayUrl
+      ? `${appRootUrl()}?pair=${encodeURIComponent(app.store.settings.roomId)}&token=${encodeURIComponent(app.store.settings.roomToken)}&relay=${encodeURIComponent(app.pairedRelayUrl)}`
       : ''
 
   useEffect(() => {
@@ -474,7 +475,8 @@ function PlatformView({ app }: { app: ReturnType<typeof useFarfield> }) {
       </div>
       <div className="card stack">
         <h2>Pair another device</h2>
-        <p className="muted">Create a room on this device, then scan the code or enter it on the other device. No account is required.</p>
+        <p className="muted">Create a room on this device, then scan the code or enter it on the other device. The countdown, controls, and active preset are shared; your task labels and log stay on this device.</p>
+        {app.roomSyncMessage && <p className="muted" role="status">{app.roomSyncMessage}</p>}
         <div className="row">
           <button className="btn primary" onClick={() => void app.createPairing()}>
             Create pairing code

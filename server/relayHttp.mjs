@@ -7,14 +7,18 @@ import {
   createRoomStore,
   dispatchTargets,
   dueAlerts,
-  extractRoomAuth,
-  leaseActive,
+  consistentRoomAuth,
+  claimRoomLease,
+  leaseEnvelope,
 } from './relayCore.mjs'
 import { isAllowedPushSubscription, sendWebPush } from './webpushCrypto.mjs'
+import { applyTimer, claimTimerAlert, reserveTimerPush, timerEnvelope, timerRevisionMatches } from './timerCore.mjs'
 
 const RELAY_PATHS = new Set([
   '/health',
   '/v1/rooms',
+  '/v1/timer',
+  '/v1/timer-alert',
   '/v1/lease',
   '/v1/peers',
   '/v1/dispatch-log',
@@ -36,6 +40,14 @@ export function createRelayRuntime(options = {}) {
   let vapid = options.vapid ?? null
   let ready = null
   let timer = null
+  let pending = Promise.resolve()
+
+  // Serialize accepted room mutations and alarm dispatch in the local relay.
+  function runExclusive(fn) {
+    const result = pending.then(fn)
+    pending = result.catch(() => {})
+    return result
+  }
 
   async function ensureReady() {
     if (!ready) {
@@ -52,8 +64,15 @@ export function createRelayRuntime(options = {}) {
     const { due, remaining } = dueAlerts(room, now)
     if (due.length === 0) return
     const targets = dispatchTargets(room, now)
-    for (const alert of due) {
-      if (targets.length === 0) {
+    const managed = !!room.timer
+    const effectiveTargets = managed ? targets.slice(0, 1) : targets
+    const deliver = managed && targets.length ? due.filter((alert) => reserveTimerPush(room, alert, effectiveTargets[0])) : due
+    if (managed) {
+      room.horizon = remaining
+      if (options.persistRoom) await options.persistRoom(room)
+    }
+    for (const alert of deliver) {
+      if (effectiveTargets.length === 0) {
         room.dispatchLog.unshift({
           at: now,
           alertId: alert.id,
@@ -62,7 +81,7 @@ export function createRelayRuntime(options = {}) {
         })
         continue
       }
-      for (const target of targets) {
+      for (const target of effectiveTargets) {
         const entry = {
           at: now,
           deviceId: target.deviceId,
@@ -78,6 +97,9 @@ export function createRelayRuntime(options = {}) {
               body: alert.body,
               id: alert.id,
               kind: alert.kind,
+              tag: alert.tag,
+              cue: alert.cue,
+              ...(managed ? { roomTimer: { roomId: room.roomId, revision: room.timer.revision, sessionId: room.timer.session.sessionId, fireAt: alert.fireAt } } : {}),
             }),
             { ...vapid, subject: vapidSubject },
           )
@@ -98,7 +120,7 @@ export function createRelayRuntime(options = {}) {
     timer = setInterval(() => {
       void ensureReady()
         .then(async () => {
-          for (const room of rooms.values()) await dispatchRoom(room)
+          for (const room of rooms.values()) await runExclusive(() => dispatchRoom(room))
         })
         .catch((error) => {
           console.error('Farfield relay scheduler failed', error)
@@ -116,6 +138,7 @@ export function createRelayRuntime(options = {}) {
   return {
     rooms,
     roomCreates,
+    runExclusive,
     persistRoom: options.persistRoom,
     ensureReady,
     dispatchRoom,
@@ -131,6 +154,7 @@ export function createRelayRuntime(options = {}) {
 function send(res, status, body, origin, allowedOrigin) {
   res.writeHead(status, {
     'content-type': 'application/json',
+    'cache-control': 'no-store',
     ...corsHeaders(origin, allowedOrigin),
   })
   res.end(JSON.stringify(body))
@@ -181,13 +205,17 @@ export async function handleRelayRequest(req, res, runtime) {
       return true
     }
     if (req.method === 'GET' && url.pathname === '/health') {
-      send(res, 200, { ok: true, vapidPublicKey: runtime.vapid.publicKey, rooms: runtime.rooms.size }, origin, runtime.allowedOrigin)
+      send(res, 200, { ok: true, vapidPublicKey: runtime.vapid.publicKey, rooms: runtime.rooms.size, timerSync: 1 }, origin, runtime.allowedOrigin)
       return true
     }
 
     const body = req.method === 'POST' ? await readNodeBody(req) : {}
+    return await runtime.runExclusive(async () => {
 
+    const auth = consistentRoomAuth(req.headers, url, body)
+    if (!auth.ok) { send(res, 400, { error: 'inconsistent_room_auth' }, origin, runtime.allowedOrigin); return true }
     if (req.method === 'POST' && url.pathname === '/v1/rooms') {
+      if (auth.roomId !== body.roomId || auth.token !== body.token) { send(res, 400, { error: 'inconsistent_room_auth' }, origin, runtime.allowedOrigin); return true }
       const now = Date.now()
       while (runtime.roomCreates.length && now - runtime.roomCreates[0] > 60_000) runtime.roomCreates.shift()
       if (runtime.roomCreates.length >= 30) {
@@ -205,18 +233,33 @@ export async function handleRelayRequest(req, res, runtime) {
       return true
     }
 
-    const auth = extractRoomAuth(req.headers, url)
-    const roomId = auth.roomId || body.roomId
-    const token = auth.token || body.token
-    const authorized = authorizeRoom(runtime.rooms, roomId, token)
+    const authorized = authorizeRoom(runtime.rooms, auth.roomId, auth.token)
     if (!authorized.ok) {
       send(res, authorized.status, { error: authorized.error }, origin, runtime.allowedOrigin)
       return true
     }
     const room = authorized.room
 
+    if (req.method === 'POST' && url.pathname === '/v1/timer-alert') {
+      const result = claimTimerAlert(room, body)
+      if (result.changed && runtime.persistRoom) await runtime.persistRoom(room)
+      send(res, result.status, { claimed: result.claimed }, origin, runtime.allowedOrigin)
+      return true
+    }
+    if (url.pathname === '/v1/timer') {
+      if (req.method === 'GET') {
+        send(res, 200, timerEnvelope(room), origin, runtime.allowedOrigin)
+        return true
+      }
+      if (req.method === 'POST') {
+        const result = applyTimer(room, body)
+        if (result.changed && runtime.persistRoom) await runtime.persistRoom(room)
+        send(res, result.status, result.body, origin, runtime.allowedOrigin)
+        return true
+      }
+    }
     if (req.method === 'GET' && url.pathname === '/v1/lease') {
-      send(res, 200, { lease: leaseActive(room) }, origin, runtime.allowedOrigin)
+      send(res, 200, leaseEnvelope(room), origin, runtime.allowedOrigin)
       return true
     }
     if (req.method === 'GET' && url.pathname === '/v1/peers') {
@@ -232,17 +275,24 @@ export async function handleRelayRequest(req, res, runtime) {
       return true
     }
     if (req.method === 'POST' && url.pathname === '/v1/lease') {
+      if (body.claim) {
+        const result = claimRoomLease(room, body.device, body.claim)
+        if (!result.ok) { send(res, 400, { error: 'invalid_lease_claim' }, origin, runtime.allowedOrigin); return true }
+        if (runtime.persistRoom) await runtime.persistRoom(room)
+        send(res, 200, result, origin, runtime.allowedOrigin)
+        return true
+      }
       if (body.device) room.devices.set(body.device.deviceId, body.device)
-      if (body.lease) room.lease = body.lease
+      if (body.lease && !room.timer && room.leaseProtocol !== 1) room.lease = body.lease
       if (runtime.persistRoom) await runtime.persistRoom(room)
-      send(res, 200, { lease: leaseActive(room) }, origin, runtime.allowedOrigin)
+      send(res, 200, leaseEnvelope(room), origin, runtime.allowedOrigin)
       return true
     }
     if (req.method === 'POST' && url.pathname === '/v1/heartbeat') {
       if (body.from) room.devices.set(body.from.deviceId, body.from)
-      if (body.lease) room.lease = body.lease
+      if (body.lease && !room.timer && room.leaseProtocol !== 1) room.lease = body.lease
       if (runtime.persistRoom) await runtime.persistRoom(room)
-      send(res, 200, { lease: leaseActive(room) }, origin, runtime.allowedOrigin)
+      send(res, 200, leaseEnvelope(room), origin, runtime.allowedOrigin)
       return true
     }
     if (req.method === 'POST' && url.pathname === '/v1/subscribe') {
@@ -262,12 +312,14 @@ export async function handleRelayRequest(req, res, runtime) {
       return true
     }
     if (req.method === 'POST' && url.pathname === '/v1/horizon') {
+      if (!timerRevisionMatches(room, body.timerRevision)) { send(res, 409, { error: 'timer_conflict' }, origin, runtime.allowedOrigin); return true }
       const result = applyHorizon(room, body.device, body.alerts)
       if (runtime.persistRoom) await runtime.persistRoom(room)
       send(res, 200, { ok: true, ...result }, origin, runtime.allowedOrigin)
       return true
     }
     if (req.method === 'POST' && url.pathname === '/v1/cancel') {
+      if (!timerRevisionMatches(room, body.timerRevision)) { send(res, 409, { error: 'timer_conflict' }, origin, runtime.allowedOrigin); return true }
       room.horizon = []
       if (runtime.persistRoom) await runtime.persistRoom(room)
       send(res, 200, { ok: true }, origin, runtime.allowedOrigin)
@@ -276,6 +328,7 @@ export async function handleRelayRequest(req, res, runtime) {
 
     send(res, 404, { error: 'not_found' }, origin, runtime.allowedOrigin)
     return true
+    })
   } catch (error) {
     const status = error && error.status === 413 ? 413 : 400
     send(res, status, { error: error instanceof Error ? error.message : 'bad_request' }, origin, runtime.allowedOrigin)

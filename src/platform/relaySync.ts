@@ -27,12 +27,22 @@ export class RelaySyncTransport implements SyncTransport {
   private listeners = new Set<(message: SyncMessage) => void>()
   private readonly self: DeviceIdentity
   private readonly auth: RelayAuth
+  private readonly fetcher: typeof fetch
+  private readonly clock: () => number
+  private authoritative = false
 
-  constructor(self: DeviceIdentity, auth: RelayAuth) {
+  constructor(self: DeviceIdentity, auth: RelayAuth, fetcher = fetch, clock = () => Date.now()) {
+    this.fetcher = fetcher
+    this.clock = clock
     this.self = self
     this.auth = auth
-    this.local = new LocalSyncTransport(self)
+    this.local = new LocalSyncTransport(self, auth.roomId)
     this.local.subscribe((message) => this.emit(message))
+  }
+
+  dispose(): void {
+    this.local.dispose()
+    this.listeners.clear()
   }
 
   async publish(message: SyncMessage): Promise<void> {
@@ -45,20 +55,53 @@ export class RelaySyncTransport implements SyncTransport {
     return () => this.listeners.delete(handler)
   }
 
-  async readLease(): Promise<DeviceLease | null> {
+  private localLease(lease: DeviceLease | null, serverNow: number, started: number): DeviceLease | null {
+    if (!lease) return null
+    const offset = Math.round((started + this.clock()) / 2 - serverNow)
+    return { ...lease, expiresAt: lease.expiresAt + offset, updatedAt: lease.updatedAt + offset,
+      lastInputAt: lease.lastInputAt + offset, manualOverrideUntil: lease.manualOverrideUntil === null ? null : lease.manualOverrideUntil + offset }
+  }
+
+  async claimLease(now: number, lastInputAt: number, manual: boolean): Promise<DeviceLease | null | undefined> {
+    const started = this.clock()
     try {
-      const response = await fetch(`${this.auth.relayUrl}/v1/lease?${roomQuery(this.auth)}`, {
+      const response = await this.fetcher(`${this.auth.relayUrl}/v1/lease`, {
+        method: 'POST', headers: roomHeaders(this.auth),
+        body: JSON.stringify({ device: this.self, claim: { inputAgeMs: Math.min(86_400_000, Math.max(0, now - lastInputAt)), manual } }),
+        cache: 'no-store',
+      })
+      if (!response.ok) return null
+      const body = await response.json() as { lease: DeviceLease | null; serverNow?: number; leaseProtocol?: number }
+      // Legacy relay has no claim protocol; keep existing behavior only there.
+      if (body.leaseProtocol !== 1 || !Number.isFinite(body.serverNow)) return this.authoritative ? null : undefined
+      this.authoritative = true
+      const lease = this.localLease(body.lease, body.serverNow!, started)
+      await this.local.writeLease(lease)
+      return lease
+    } catch {
+      return null
+    }
+  }
+
+  async readLease(): Promise<DeviceLease | null> {
+    const started = this.clock()
+    try {
+      const response = await this.fetcher(`${this.auth.relayUrl}/v1/lease?${roomQuery(this.auth)}`, {
         headers: roomHeaders(this.auth),
         cache: 'no-store',
       })
       if (response.ok) {
-        const body = (await response.json()) as { lease: DeviceLease | null }
+        const body = (await response.json()) as { lease: DeviceLease | null; serverNow?: number; leaseProtocol?: number }
+        if (body.leaseProtocol === 1 && Number.isFinite(body.serverNow)) {
+          this.authoritative = true
+          return this.localLease(body.lease, body.serverNow!, started)
+        }
         return body.lease
       }
     } catch {
       /* relay offline: fall back to local multi-tab lease */
     }
-    return this.local.readLease()
+    return this.authoritative ? null : this.local.readLease()
   }
 
   async writeLease(lease: DeviceLease | null): Promise<void> {
@@ -73,7 +116,7 @@ export class RelaySyncTransport implements SyncTransport {
 
   async listPeers(): Promise<DeviceIdentity[]> {
     try {
-      const response = await fetch(`${this.auth.relayUrl}/v1/peers?${roomQuery(this.auth)}`, {
+      const response = await this.fetcher(`${this.auth.relayUrl}/v1/peers?${roomQuery(this.auth)}`, {
         headers: roomHeaders(this.auth),
         cache: 'no-store',
       })
@@ -89,7 +132,7 @@ export class RelaySyncTransport implements SyncTransport {
 
   private async post(path: string, body: unknown): Promise<void> {
     try {
-      await fetch(`${this.auth.relayUrl}${path}`, {
+      await this.fetcher(`${this.auth.relayUrl}${path}`, {
         method: 'POST',
         headers: roomHeaders(this.auth),
         body: JSON.stringify(body),
@@ -220,12 +263,13 @@ export async function uploadHorizon(
   auth: RelayAuth,
   device: DeviceIdentity,
   alerts: { id: string; fireAt: number; kind: string; title: string; body: string }[],
+  timerRevision?: number,
 ): Promise<void> {
   try {
     await fetch(`${auth.relayUrl.replace(/\/$/, '')}/v1/horizon`, {
       method: 'POST',
       headers: roomHeaders(auth),
-      body: JSON.stringify({ device, alerts, roomId: auth.roomId, token: auth.roomToken }),
+      body: JSON.stringify({ device, alerts, timerRevision, roomId: auth.roomId, token: auth.roomToken }),
     })
   } catch {
     /* local scheduler still runs */

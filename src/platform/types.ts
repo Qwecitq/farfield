@@ -45,8 +45,10 @@ export interface SyncMessage {
 
 export interface SyncTransport {
   readonly kind: 'local' | 'remote'
+  dispose?(): void
   publish(message: SyncMessage): Promise<void>
   subscribe(handler: (message: SyncMessage) => void): () => void
+  claimLease?(now: number, lastInputAt: number, manual: boolean): Promise<DeviceLease | null | undefined>
   readLease(): Promise<DeviceLease | null>
   writeLease(lease: DeviceLease | null): Promise<void>
   listPeers(): Promise<DeviceIdentity[]>

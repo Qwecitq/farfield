@@ -27,6 +27,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   relayUrl: '',
   roomId: '',
   roomToken: '',
+  roomRelayUrl: '',
 }
 
 export function detectPlatform(): PlatformKind {

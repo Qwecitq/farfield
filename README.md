@@ -128,3 +128,24 @@ For local use, `npm run relay` stores a generated key pair under `server/.data/`
 ## License
 
 MIT. Copyright 2026 Kwesi T. Quagraine. See [LICENSE](LICENSE).
+
+### Shared room timers
+
+Paired devices using the updated relay share the active timer, its selected
+preset, and explicit start, pause, resume, reset, snooze and break-completion
+actions. The relay assigns a revision and server timestamp to every accepted
+change; foreground clients poll for revisions and calculate their countdown
+locally, rather than sending a timer write every second. A late-joining or
+reconnected device catches up to the current room state. An offline or stale
+timer command is not automatically replayed. Unpaired devices remain local.
+Private task labels, history, preset descriptions and notification preferences
+are not part of the shared timer. Older relays still support their original
+alert-only pairing behavior. When upgrading, deploy the relay before the
+Pages application and refresh or reopen installed PWAs on each device.
+
+The updated relay coordinates the notification device lease and reserves shared
+alert events before attempting foreground or push delivery. This avoids
+duplicate attempts for the same event; it does not guarantee that an operating
+system or push service will deliver a notification. A sleeping PWA catches up
+when it runs again. Changing a paired device's relay address requires confirming
+a new room rather than sending the old room credentials to another host.

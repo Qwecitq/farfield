@@ -1,4 +1,4 @@
-const CACHE = 'farfield-shell-v4'
+const CACHE = 'farfield-shell-v5'
 
 function scopeUrl(path = './') {
   return new URL(path, self.registration.scope).href
@@ -162,7 +162,12 @@ self.addEventListener('notificationclick', (event) => {
         target.postMessage(message)
         return target.focus()
       }
-      const url = scopeUrl(`./?action=${encodeURIComponent(action)}`)
+      const identity = alert.roomTimer
+      // Keep non-secret timer identity in the fragment, not request logs.
+      const fragment = identity && alert.kind
+        ? '#' + new URLSearchParams({ room: identity.roomId, rev: String(identity.revision), sid: identity.sessionId, at: String(identity.fireAt), kind: alert.kind }).toString()
+        : ''
+      const url = scopeUrl(`./?action=${encodeURIComponent(action)}${fragment}`)
       return self.clients.openWindow(url)
     }),
   )

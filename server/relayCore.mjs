@@ -12,6 +12,9 @@ export function getOrCreateRoom(store, roomId, token) {
     roomId,
     token,
     lease: null,
+    leaseProtocol: 0,
+    timer: null,
+    timerAlertClaims: [],
     devices: new Map(),
     subscriptions: new Map(),
     horizon: [],
@@ -111,7 +114,7 @@ export function applyHorizon(room, device, alerts, now = Date.now()) {
   if (active && device?.deviceId && device.deviceId !== active.holderId) {
     return { accepted: false, scheduled: room.horizon.length }
   }
-  room.horizon = Array.isArray(alerts) ? alerts.slice() : []
+  room.horizon = filterTimerHorizon(room, alerts, now)
   return { accepted: true, scheduled: room.horizon.length }
 }
 
@@ -165,4 +168,70 @@ export async function readLimitedBody(request, limit = BODY_LIMIT_BYTES) {
     offset += chunk.byteLength
   }
   return JSON.parse(new TextDecoder().decode(bytes))
+}
+
+// Route/body identity must agree. A Durable Object has one persisted room;
+// a mismatched registration must never write a different room into that slot.
+export function consistentRoomAuth(headers, url, body = {}) {
+  const header = (name) => headers.get?.(name) ?? headers[name]
+  const ids = [header('x-room-id'), url.searchParams.get('roomId'), body.roomId].filter((x) => x !== undefined && x !== null && x !== '')
+  const tokens = [header('authorization')?.replace(/^Bearer\s+/i, ''), header('x-room-token'), url.searchParams.get('token'), body.token].filter((x) => x !== undefined && x !== null && x !== '')
+  if (ids.some((x) => typeof x !== 'string' || x !== ids[0] || !ROOM_ID_RE.test(x))) return { ok: false }
+  if (tokens.some((x) => typeof x !== 'string' || x !== tokens[0])) return { ok: false }
+  return { ok: true, roomId: ids[0] || '', token: tokens[0] || '' }
+}
+
+// New clients submit intent and relative input age, not a lease timestamp.
+// The relay serializes claims and is the sole authority for holder and TTL.
+export function claimRoomLease(room, device, claim, now = Date.now()) {
+  if (!device || typeof device.deviceId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(device.deviceId) ||
+      typeof device.name !== 'string' || device.name.length > 128 ||
+      !['web','windows','macos','ios','android','linux'].includes(device.platform) ||
+      !['web','pwa','tauri','capacitor'].includes(device.shell) ||
+      !claim || typeof claim.manual !== 'boolean' || !Number.isFinite(claim.inputAgeMs) || claim.inputAgeMs < 0 || claim.inputAgeMs > 86_400_000) {
+    return { ok: false }
+  }
+  // A first upgraded claim retires an unverifiable legacy client-clock lease.
+  const old = room.leaseProtocol === 1 ? room.lease : null
+  const current = old && old.expiresAt > now ? old : null
+  const lastInputAt = now - claim.inputAgeMs
+  const desktop = (platform) => ['web','windows','macos','linux'].includes(platform)
+  const fresh = (time) => now - time <= 20_000
+  const same = current?.holderId === device.deviceId
+  const override = current?.manualOverrideUntil != null && current.manualOverrideUntil > now
+  const take = !current || same || claim.manual ||
+    (!override && fresh(lastInputAt) && (!fresh(current.lastInputAt) || (desktop(device.platform) && !desktop(current.holderPlatform))))
+  room.devices.set(device.deviceId, device)
+  room.leaseProtocol = 1
+  if (take) {
+    room.lease = {
+      holderId: device.deviceId, holderName: device.name, holderPlatform: device.platform,
+      expiresAt: now + LEASE_TTL_MS,
+      lastInputAt: same ? Math.max(current.lastInputAt, lastInputAt) : lastInputAt,
+      manualOverrideUntil: claim.manual ? now + 30 * 60_000 : same ? current.manualOverrideUntil : null,
+      epoch: same ? current.epoch : (old?.epoch ?? 0) + 1,
+      updatedAt: now,
+    }
+  }
+  return { ok: true, lease: leaseActive(room, now), serverNow: now, leaseProtocol: 1 }
+}
+
+export function leaseEnvelope(room, now = Date.now()) {
+  return { lease: leaseActive(room, now), serverNow: now, leaseProtocol: room.leaseProtocol ?? 0 }
+}
+
+export function timerEventClaimed(room, sessionId, kind, cue, at) {
+  return (room.timerAlertClaims ?? []).some((a) =>
+    a.sessionId === sessionId && a.kind === kind && a.cue === cue && Math.abs(a.at - at) <= 5000)
+}
+
+export function filterTimerHorizon(room, alerts, now = Date.now()) {
+  if (!room.timer) return Array.isArray(alerts) ? alerts.slice() : []
+  if (room.timer.session.phase === 'idle' || room.timer.session.phase === 'paused') return []
+  if (!Array.isArray(alerts)) return []
+  return alerts.filter((a) =>
+    a && Number.isFinite(a.fireAt) && a.fireAt > now && a.fireAt <= now + 8 * 3_600_000 + 60_000 &&
+    ['micro', 'macro'].includes(a.kind) &&
+    !timerEventClaimed(room, room.timer.session.sessionId, a.kind, a.cue === 'return' ? 'return' : 'start', a.fireAt)
+  ).slice(0, 64)
 }

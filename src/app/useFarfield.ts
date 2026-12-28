@@ -25,6 +25,8 @@ import {
 } from '../core/profiles.ts'
 import { listenForInstallMetrics, recordAppOpen, recordMetric } from '../platform/metrics.ts'
 import { reconcileAfterSuspension } from '../core/reconcile.ts'
+import { materializeRoomSession, type TimerObservation } from '../core/roomTimer.ts'
+import { RoomTimerClient, type TimerResult } from '../platform/roomTimerSync.ts'
 import {
   applyProfile,
   completeBreak,
@@ -95,14 +97,44 @@ const defaultSimulation = (): SimulationState => ({
 
 export type AppView = 'focus' | 'profiles' | 'log' | 'platform'
 
+type RoomSyncStatus = 'unpaired' | 'connecting' | 'synced' | 'offline' | 'unsupported'
+interface NotificationAction {
+  action: 'snooze' | 'complete'
+  alert?: { kind?: string; roomTimer?: { roomId: string; revision: number; sessionId: string; fireAt: number } }
+}
+interface RoomConnection {
+  auth: { relayUrl: string; roomId: string; roomToken: string }
+  client: RoomTimerClient
+  status: RoomSyncStatus
+  revision: number | null
+  offsetMs: number
+  pending: boolean
+  requestEpoch: number
+}
+const timerStatusText: Record<RoomSyncStatus, string> = {
+  unpaired: '',
+  connecting: 'Connecting to the shared timer…',
+  synced: 'Shared room timer connected.',
+  offline: 'Room timer offline. Countdown continues; reconnect before changing the shared timer.',
+  unsupported: 'This relay supports alerts only. Timer changes are local until the relay is updated.',
+}
+
 export function useFarfield() {
   const [store, setStore] = useState(() => loadStore())
-  const profiles = useMemo(() => allProfiles(store), [store])
   const [session, setSession] = useState<SessionState>(() => {
     const loaded = loadStore()
     if (loaded.activeSession) return loaded.activeSession
     return createIdleSession(findProfile(allProfiles(loaded), loaded.settings.activeProfileId), loaded.settings.lastTaskLabel)
   })
+  // Show the active room preset, including custom presets not installed on
+  // this device. Do not overwrite the local preset library on receipt.
+  const profiles = useMemo(() => {
+    const local = allProfiles(store)
+    if (!store.settings.roomId || !store.settings.roomToken) return local
+    const index = local.findIndex((profile) => profile.id === session.profile.id)
+    if (index === -1) return [...local, session.profile]
+    return local.map((profile, i) => i === index ? session.profile : profile)
+  }, [store, session.profile])
   const [now, setNow] = useState(() => Date.now())
   const [view, setView] = useState<AppView>('focus')
   const [simulation, setSimulation] = useState<SimulationState>(defaultSimulation)
@@ -119,16 +151,29 @@ export function useFarfield() {
   const [debugMode, setDebugMode] = useState(false)
   const [pendingPairing, setPendingPairing] = useState<PendingPairing | null>(null)
   const [pipSupported, setPipSupported] = useState(false)
+  const [roomSyncStatus, setRoomSyncStatus] = useState<RoomSyncStatus>('unpaired')
+  const [roomSyncMessage, setRoomSyncMessage] = useState('')
+  const [roomActionNotice, setRoomActionNotice] = useState('')
+  const [pendingNotificationAction, setPendingNotificationAction] = useState<NotificationAction | null>(null)
+  const roomConnection = useRef<RoomConnection | null>(null)
+  const pairedRef = useRef(false)
 
+  const configuredRelay = (store.settings.relayUrl.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
+  const boundRelay = (store.settings.roomRelayUrl || configuredRelay).replace(/\/$/, '')
+  const pairedRelayUrl = activeRelayUrl.replace(/\/$/, '') === configuredRelay && configuredRelay === boundRelay ? boundRelay : ''
   const relayAuth = {
-    relayUrl: activeRelayUrl,
-    roomId: store.settings.roomId,
-    roomToken: store.settings.roomToken,
+    relayUrl: pairedRelayUrl,
+    roomId: pairedRelayUrl ? store.settings.roomId : '',
+    roomToken: pairedRelayUrl ? store.settings.roomToken : '',
   }
-  const platformRef = useRef(createPlatform(store.device, relayAuth))
+  const relayAuthRef = useRef(relayAuth)
+  relayAuthRef.current = relayAuth
+  const [initialPlatform] = useState(() => createPlatform(store.device, relayAuth))
+  const platformRef = useRef(initialPlatform)
   const presentingRef = useRef(presenting)
   presentingRef.current = presenting
-  const coordinatorRef = useRef(new DeviceLeaseCoordinator(store.device, platformRef.current.sync))
+  const [initialCoordinator] = useState(() => new DeviceLeaseCoordinator(store.device, initialPlatform.sync))
+  const coordinatorRef = useRef(initialCoordinator)
   const sessionRef = useRef(session)
   const previousSessionRef = useRef(session)
   const settingsRef = useRef(store.settings)
@@ -137,6 +182,7 @@ export function useFarfield() {
   const suspendedAtRef = useRef<number | null>(null)
   const sleepStartedRef = useRef<number | null>(null)
   const lastAlertKey = useRef<string | null>(null)
+  const alertRetryAfter = useRef(0)
   const lastBreakEndKey = useRef<string | null>(null)
   const lastInputAt = useRef(Date.now())
 
@@ -144,6 +190,7 @@ export function useFarfield() {
   settingsRef.current = store.settings
   activeRelayRef.current = activeRelayUrl
   simulationRef.current = simulation
+  pairedRef.current = !!(store.settings.roomId && store.settings.roomToken)
 
   const storeRef = useRef(store)
   storeRef.current = store
@@ -159,13 +206,199 @@ export function useFarfield() {
 
   const updateSettings = useCallback((patch: Partial<AppSettings>) => {
     setStore((current) => {
-      const next = { ...current, settings: { ...current.settings, ...patch } }
+      const previous = current.settings
+      const legacyBoundRelay = previous.roomId && previous.roomToken && !previous.roomRelayUrl
+        ? (previous.relayUrl.trim() || configuredDefaultRelayUrl() || window.location.origin).replace(/\/$/, '')
+        : previous.roomRelayUrl
+      const next = { ...current, settings: { ...previous, roomRelayUrl: legacyBoundRelay, ...patch } }
       saveStore(withActiveSession(next, sessionRef.current.phase === 'idle' ? null : sessionRef.current))
       return next
     })
   }, [])
 
+  const connectionMatches = useCallback((connection: RoomConnection | null) => {
+    const auth = relayAuthRef.current
+    return !!connection && connection.auth.relayUrl === auth.relayUrl && connection.auth.roomId === auth.roomId && connection.auth.roomToken === auth.roomToken
+  }, [])
+  const managedTimer = useCallback(() => pairedRef.current && !(connectionMatches(roomConnection.current) && roomConnection.current?.status === 'unsupported'), [connectionMatches])
+
+  const updateRoomStatus = useCallback((connection: RoomConnection, status: RoomSyncStatus, note = timerStatusText[status]) => {
+    if (roomConnection.current !== connection || !connectionMatches(connection)) return
+    connection.status = status
+    setRoomSyncStatus(status)
+    setRoomSyncMessage(note)
+  }, [connectionMatches])
+
+  const acceptTimer = useCallback((connection: RoomConnection, observation: TimerObservation) => {
+    if (roomConnection.current !== connection || !connectionMatches(connection)) return
+    const incoming = observation.envelope.timer
+    const revision = incoming?.revision ?? 0
+    if (connection.revision !== null && revision < connection.revision) return
+    const changed = revision !== connection.revision
+    const offsetChanged = Math.abs(observation.offsetMs - connection.offsetMs) >= 1000
+    connection.revision = revision
+    if (changed || offsetChanged) connection.offsetMs = observation.offsetMs
+    if (incoming && (changed || offsetChanged)) {
+      const next = materializeRoomSession(incoming, connection.offsetMs, sessionRef.current, Date.now())
+      sessionRef.current = next
+      setSession(next)
+    }
+    updateRoomStatus(connection, 'synced', incoming ? timerStatusText.synced : 'Room connected. Start or change a timer to initialize shared timing.')
+  }, [updateRoomStatus, connectionMatches])
+
+  const handleTimerResult = useCallback((connection: RoomConnection, result: TimerResult) => {
+    if (roomConnection.current !== connection || !connectionMatches(connection)) return
+    if (result.status === 'ok' || result.status === 'conflict') {
+      acceptTimer(connection, result.observation)
+      if (result.status === 'conflict') setRoomActionNotice('Another device changed the timer first. Its latest state is shown; retry your action if needed.')
+    } else if (result.status === 'unsupported' && connection.revision === null) {
+      updateRoomStatus(connection, 'unsupported')
+    } else {
+      updateRoomStatus(connection, 'offline', result.status === 'rejected' ? 'Room timer request rejected. Reconnect or check the pairing code.' : timerStatusText.offline)
+    }
+  }, [acceptTimer, updateRoomStatus, connectionMatches])
+
+  useEffect(() => {
+    if (!store.settings.roomId || !store.settings.roomToken) {
+      roomConnection.current = null
+      setRoomSyncStatus('unpaired')
+      setRoomSyncMessage('')
+      return
+    }
+    if (!pairedRelayUrl) {
+      setRoomSyncStatus('connecting')
+      setRoomSyncMessage(activeRelayUrl && configuredRelay !== boundRelay ? 'This room belongs to a different relay. Rejoin it on the selected relay before syncing.' : timerStatusText.connecting)
+      return
+    }
+    const auth = { relayUrl: pairedRelayUrl, roomId: store.settings.roomId, roomToken: store.settings.roomToken }
+    const connection: RoomConnection = {
+      auth,
+      client: new RoomTimerClient(auth),
+      status: 'connecting', revision: null, offsetMs: 0, pending: false, requestEpoch: 0,
+    }
+    roomConnection.current = connection
+    updateRoomStatus(connection, 'connecting')
+    let stopped = false
+    let reading = false
+    let retry: number | undefined
+    const poll = async () => {
+      if (stopped || reading || connection.pending) return
+      reading = true
+      const requestEpoch = connection.requestEpoch
+      const result = await connection.client.read()
+      reading = false
+      if (stopped || connection.pending || requestEpoch !== connection.requestEpoch) return
+      handleTimerResult(connection, result)
+    }
+    const schedule = () => {
+      if (stopped) return
+      // Foreground tablets and computers catch up within a few seconds;
+      // background tabs poll less often and reconcile immediately on return.
+      retry = window.setTimeout(async () => {
+        await poll()
+        schedule()
+      }, document.visibilityState === 'visible' ? 2000 : 15000)
+    }
+    const wake = () => { if (document.visibilityState === 'visible') void poll() }
+    const online = () => { void poll() }
+    void poll()
+    schedule()
+    document.addEventListener('visibilitychange', wake)
+    window.addEventListener('online', online)
+    return () => {
+      stopped = true
+      if (retry !== undefined) window.clearTimeout(retry)
+      document.removeEventListener('visibilitychange', wake)
+      window.removeEventListener('online', online)
+      if (roomConnection.current === connection) roomConnection.current = null
+    }
+  }, [pairedRelayUrl, activeRelayUrl, configuredRelay, boundRelay, store.settings.roomId, store.settings.roomToken, handleTimerResult, updateRoomStatus])
+
+  const changeTimer = useCallback(async (
+    transform: (current: SessionState, at: number) => SessionState,
+    afterAccept?: (previous: SessionState, next: SessionState, at: number) => void,
+  ) => {
+    const at = Date.now()
+    setRoomActionNotice('')
+    const connection = roomConnection.current
+    if (!managedTimer()) {
+      const previous = sessionRef.current
+      const next = transform(previous, at)
+      sessionRef.current = next
+      setSession(next)
+      afterAccept?.(previous, next, at)
+      return
+    }
+    // No optimistic timer changes and no replay of offline actions. A stale
+    // browser cannot overwrite the newer state on another device.
+    if (!connection || !connectionMatches(connection) || connection.status !== 'synced' || connection.revision === null || connection.pending) {
+      setRoomSyncMessage(connection?.pending ? 'Waiting for the previous room timer change.' : 'Room timer is not ready. Reconnect before making changes.')
+      return
+    }
+    const local = sessionRef.current
+    const previous = reconcileSession(local.deferredBreak && local.phase !== 'paused' ? releaseDeferredBreak(local, at) : local, at)
+    const next = transform(previous, at)
+    if (next === previous && connection.revision !== 0) return
+    connection.pending = true
+    connection.requestEpoch += 1
+    setRoomSyncMessage('Updating the shared timer…')
+    const result = await connection.client.write(connection.revision, next, at)
+    connection.pending = false
+    if (roomConnection.current !== connection || !connectionMatches(connection)) return
+    // Preserve this device's own accepted break record. The shared payload
+    // intentionally excludes all logs and task labels.
+    if (result.status === 'ok') sessionRef.current = next
+    handleTimerResult(connection, result)
+    if (result.status === 'ok') afterAccept?.(previous, sessionRef.current, at)
+  }, [managedTimer, handleTimerResult, connectionMatches])
+
+  const notificationAction = useCallback((action: unknown, alert?: NotificationAction['alert']) => {
+    if (action !== 'snooze' && action !== 'complete') return
+    if (!pairedRef.current || roomConnection.current?.status === 'unsupported') {
+      void changeTimer((current, at) => action === 'snooze' ? snoozeBreak(current, at, 2) : completeBreak(current, at))
+      return
+    }
+    // Only an explicitly clicked notification action waits for the first
+    // canonical read; normal offline timer controls are never queued.
+    setPendingNotificationAction({ action, alert })
+    setRoomActionNotice('Checking the shared timer before applying the notification action.')
+  }, [changeTimer])
+
+  useEffect(() => {
+    if (!pendingNotificationAction) return
+    if (roomSyncStatus === 'unsupported') {
+      setPendingNotificationAction(null)
+      void changeTimer((current, at) => pendingNotificationAction.action === 'snooze' ? snoozeBreak(current, at, 2) : completeBreak(current, at))
+      return
+    }
+    const connection = roomConnection.current
+    if (roomSyncStatus !== 'synced' || !connection || !connectionMatches(connection)) return
+    if (connection.pending) { setPendingNotificationAction(null); setRoomActionNotice('A shared timer change is already in progress. Use the on-screen controls after it completes.'); return }
+    const alert = pendingNotificationAction.alert
+    const identity = alert?.roomTimer
+    const current = sessionRef.current
+    const auth = relayAuthRef.current
+    const valid = !!identity && identity.roomId === auth.roomId && identity.revision === connection.revision &&
+      identity.sessionId === current.sessionId && alert?.kind === current.currentBreakKind &&
+      isBreakPhase(current.phase) && current.currentBreakStartedAt !== null &&
+      Number.isFinite(identity.fireAt) && Math.abs(identity.fireAt - (current.currentBreakStartedAt - connection.offsetMs)) <= 10000
+    setPendingNotificationAction(null)
+    if (!valid) {
+      setRoomActionNotice('That notification is no longer current. Use the on-screen room timer controls if needed.')
+      return
+    }
+    void changeTimer((state, at) => pendingNotificationAction.action === 'snooze' ? snoozeBreak(state, at, 2) : completeBreak(state, at))
+  }, [pendingNotificationAction, roomSyncStatus, session.phase, session.currentBreakStartedAt, changeTimer, connectionMatches])
+
   const refreshHorizon = useCallback(async (state: SessionState, at: number) => {
+    const connection = roomConnection.current
+    const managed = managedTimer()
+    const revision = connection?.revision
+    const offset = connection?.offsetMs ?? 0
+    if (managed && (!connection || !connectionMatches(connection) || connection.status !== 'synced' || !connection.revision)) {
+      await platformRef.current.notifications.cancelAll()
+      return scheduledHorizon(state, at, { presenting: true })
+    }
     const presentingNow = presentingRef.current || simulationRef.current.presentationActive
     const plan = scheduledHorizon(state, at, { presenting: presentingNow })
     setHorizon(plan)
@@ -173,45 +406,54 @@ export function useFarfield() {
     const sim = simulationRef.current
     const clearAlerts = shouldClearScheduledAlerts({
       presenting: presentingNow,
-      follower: snapshot.role === 'follower' || sim.virtualPeerHoldsLease,
+      follower: (managed ? snapshot.role !== 'primary' : snapshot.role === 'follower') || sim.virtualPeerHoldsLease,
     })
     if (clearAlerts) {
       await platformRef.current.notifications.cancelAll()
-      if (activeRelayRef.current && settingsRef.current.roomId && settingsRef.current.roomToken) {
+      const auth = relayAuthRef.current
+      if (!managed && auth.relayUrl && auth.roomId && auth.roomToken) {
         await uploadHorizon(
-          {
-            relayUrl: activeRelayRef.current,
-            roomId: settingsRef.current.roomId,
-            roomToken: settingsRef.current.roomToken,
-          },
+          auth,
           store.device,
           [],
         )
       }
       return plan
     }
-    await platformRef.current.notifications.scheduleHorizon(plan)
-    if (activeRelayRef.current && settingsRef.current.roomId && settingsRef.current.roomToken) {
+    if (managed) await platformRef.current.notifications.cancelAll()
+    else await platformRef.current.notifications.scheduleHorizon(plan)
+    if (managed && (roomConnection.current !== connection || !connectionMatches(connection) || connection?.status !== 'synced' || connection.revision !== revision)) return plan
+    const auth = relayAuthRef.current
+    if (auth.relayUrl && auth.roomId && auth.roomToken) {
       await uploadHorizon(
-        {
-          relayUrl: activeRelayRef.current,
-          roomId: settingsRef.current.roomId,
-          roomToken: settingsRef.current.roomToken,
-        },
+        auth,
         store.device,
-        plan.alerts,
+        managed && connection
+          ? plan.alerts.map((alert) => ({ ...alert, fireAt: Math.round(alert.fireAt - offset) }))
+          : plan.alerts,
+        managed ? revision ?? undefined : undefined,
       )
     }
     return plan
-  }, [store.device])
+  }, [store.device, managedTimer, connectionMatches])
 
   const announceBreak = useCallback(async (state: SessionState, at: number) => {
     if (!isBreakPhase(state.phase)) return
+    if (managedTimer() && (roomConnection.current?.status !== 'synced' || !roomConnection.current.revision)) return
+    const connectionAtStart = roomConnection.current
+    const revisionAtStart = connectionAtStart?.revision
+    const snapshot = coordinatorRef.current.snapshot(at)
+    if (managedTimer() && snapshot.role !== 'primary') return
+    const isCurrent = () => {
+      const current = sessionRef.current
+      return !managedTimer() || (connectionAtStart === roomConnection.current && revisionAtStart === connectionAtStart?.revision &&
+        current.sessionId === state.sessionId && current.phase === state.phase && current.currentBreakStartedAt === state.currentBreakStartedAt)
+    }
     const key = `${state.sessionId}_${state.currentBreakKind}_${state.currentBreakStartedAt}`
-    if (lastAlertKey.current === key) return
+    if (lastAlertKey.current === key || at < alertRetryAfter.current) return
     lastAlertKey.current = key
     const permission = simulationRef.current.permissionOverride ?? (await platformRef.current.notifications.getPermission())
-    const snapshot = coordinatorRef.current.snapshot(at)
+    if (!isCurrent()) return
     const decision = decideAlert({
       dndPolicy: settingsRef.current.dndPolicy,
       dndActive: simulationRef.current.dndActive,
@@ -221,22 +463,36 @@ export function useFarfield() {
       chimeEnabled: state.profile.chimeEnabled,
       notificationsEnabled: settingsRef.current.notificationsEnabled && state.profile.notificationsEnabled,
       permissionGranted: permission === 'granted',
-      isPrimaryDevice: snapshot.role !== 'follower' && !simulationRef.current.virtualPeerHoldsLease,
+      isPrimaryDevice: (managedTimer() ? snapshot.role === 'primary' : snapshot.role !== 'follower') && !simulationRef.current.virtualPeerHoldsLease,
       tabVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
       reminderStyle: state.profile.reminderStyle,
     })
     setStatusNote(decision.reason)
+    if (managedTimer() && (decision.playChime || decision.showOsNotification)) {
+      const connection = roomConnection.current
+      if (!connection?.revision || !connectionMatches(connection) || !state.sessionId || !state.currentBreakKind || state.currentBreakStartedAt === null) return
+      const claimed = await connection.client.claimAlert({ timerRevision: connection.revision, deviceId: storeRef.current.device.deviceId,
+        sessionId: state.sessionId, kind: state.currentBreakKind, cue: 'start', eventAt: Math.round(state.currentBreakStartedAt - connection.offsetMs) })
+      if (claimed === null && isCurrent()) {
+        // Permit a bounded retry while the same break is still current.
+        alertRetryAfter.current = Date.now() + 3000
+        if (lastAlertKey.current === key) lastAlertKey.current = null
+      }
+      if (!claimed || !isCurrent()) return
+    }
     if (decision.playChime) await playChime(state.profile.chimeTone, 'break-start')
-    if (decision.showOsNotification) {
+    if (decision.showOsNotification && isCurrent()) {
       await platformRef.current.notifications.showImmediate({
         id: `farfield-${state.currentBreakKind ?? 'micro'}`,
         fireAt: at,
         kind: state.currentBreakKind ?? 'micro',
         title: state.currentBreakKind === 'macro' ? 'Time for a longer rest' : '20-20-20 eye rest',
         body: 'Look about 20 feet away. Soften your gaze and blink slowly.',
+        ...(managedTimer() && connectionAtStart?.revision && state.sessionId && state.currentBreakStartedAt !== null
+          ? { roomTimer: { roomId: relayAuthRef.current.roomId, revision: connectionAtStart.revision, sessionId: state.sessionId, fireAt: Math.round(state.currentBreakStartedAt - connectionAtStart.offsetMs) } } : {}),
       })
     }
-  }, [])
+  }, [managedTimer, connectionMatches])
 
   useEffect(() => {
     document.documentElement.dataset.theme = store.settings.theme
@@ -254,17 +510,25 @@ export function useFarfield() {
     const onMessage = (event: MessageEvent) => {
       const data = event.data
       if (!data || data.type !== 'FARFIELD_NOTIFICATION_ACTION') return
-      const at = Date.now()
-      if (data.action === 'snooze') setSession((current) => snoozeBreak(current, at, 2))
-      if (data.action === 'complete') setSession((current) => completeBreak(current, at))
+      notificationAction(data.action, data.alert)
     }
     navigator.serviceWorker?.addEventListener('message', onMessage)
     const params = new URLSearchParams(window.location.search)
     setDebugMode(params.get('debug') === '1')
     setPipSupported('documentPictureInPicture' in window)
     const action = params.get('action')
-    if (action === 'snooze') setSession((current) => snoozeBreak(current, Date.now(), 2))
-    if (action === 'complete') setSession((current) => completeBreak(current, Date.now()))
+    if (action === 'snooze' || action === 'complete') {
+      const identity = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+      const revision = Number(identity.get('rev')), fireAt = Number(identity.get('at'))
+      const roomId = identity.get('room'), sessionId = identity.get('sid'), kind = identity.get('kind')
+      const alert = roomId && sessionId && kind && Number.isSafeInteger(revision) && revision > 0 && Number.isFinite(fireAt) && fireAt > 0
+        ? { kind, roomTimer: { roomId, revision, sessionId, fireAt } } : undefined
+      // Consume the launch action once; do not replay on reload.
+      params.delete('action')
+      const query = params.toString()
+      window.history.replaceState({}, '', window.location.pathname + (query ? '?' + query : ''))
+      notificationAction(action, alert)
+    }
     void resolveRelayUrl(settingsRef.current.relayUrl, window.location.origin).then((resolved) => {
       setActiveRelayUrl(resolved.relayUrl)
       setRelayBuiltIn(resolved.builtIn)
@@ -284,10 +548,19 @@ export function useFarfield() {
       stopInstallMetrics()
       stopAudioUnlock()
     }
-  }, [])
+  }, [notificationAction])
 
   const announceBreakEnd = useCallback(async (previous: SessionState, next: SessionState, at: number) => {
+    if (managedTimer() && (roomConnection.current?.status !== 'synced' || !roomConnection.current.revision)) return
+    const connectionAtStart = roomConnection.current
+    const revisionAtStart = connectionAtStart?.revision
+    const isCurrent = () => {
+      const current = sessionRef.current
+      return !managedTimer() || (connectionAtStart === roomConnection.current && revisionAtStart === connectionAtStart?.revision &&
+        current.sessionId === next.sessionId && current.phase === next.phase && current.clock.runningSince === next.clock.runningSince)
+    }
     const permission = simulationRef.current.permissionOverride ?? (await platformRef.current.notifications.getPermission())
+    if (!isCurrent()) return
     const snapshot = coordinatorRef.current.snapshot(at)
     const decision = decideBreakEndAlert({
       dndPolicy: settingsRef.current.dndPolicy,
@@ -298,7 +571,7 @@ export function useFarfield() {
       chimeEnabled: next.profile.chimeEnabled,
       notificationsEnabled: settingsRef.current.notificationsEnabled && next.profile.notificationsEnabled,
       permissionGranted: permission === 'granted',
-      isPrimaryDevice: snapshot.role !== 'follower' && !simulationRef.current.virtualPeerHoldsLease,
+      isPrimaryDevice: (managedTimer() ? snapshot.role === 'primary' : snapshot.role !== 'follower') && !simulationRef.current.virtualPeerHoldsLease,
       tabVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
       reminderStyle: next.profile.reminderStyle,
     })
@@ -311,9 +584,16 @@ export function useFarfield() {
     })
     lastBreakEndKey.current = plan.nextKey
     if (!plan.event) return
+    if (managedTimer() && (plan.playChime || plan.notification)) {
+      const connection = roomConnection.current
+      if (!connection?.revision || !connectionMatches(connection) || !previous.sessionId) return
+      const claimed = await connection.client.claimAlert({ timerRevision: connection.revision, deviceId: storeRef.current.device.deviceId,
+        sessionId: previous.sessionId, kind: plan.event.kind, cue: 'return', eventAt: Math.round(plan.event.endedAt - connection.offsetMs) })
+      if (!claimed || !isCurrent()) return
+    }
     if (plan.playChime) await playChime(next.profile.chimeTone, 'break-end')
-    if (plan.notification) await platformRef.current.notifications.showImmediate(plan.notification)
-  }, [])
+    if (plan.notification && isCurrent()) await platformRef.current.notifications.showImmediate(plan.notification)
+  }, [managedTimer, connectionMatches])
 
   useEffect(() => {
     const previous = previousSessionRef.current
@@ -333,7 +613,7 @@ export function useFarfield() {
       if (!simulationRef.current.suspended && !simulationRef.current.sleeping) {
         setSession((current) =>
           tickSession(current, at, {
-            deferBreaks: presentingRef.current || simulationRef.current.presentationActive,
+            deferBreaks: !managedTimer() && (presentingRef.current || simulationRef.current.presentationActive),
           }),
         )
       }
@@ -345,7 +625,7 @@ export function useFarfield() {
       if (!simulationRef.current.suspended && !simulationRef.current.sleeping) {
         setSession((current) =>
           tickSession(current, at, {
-            deferBreaks: presentingRef.current || simulationRef.current.presentationActive,
+            deferBreaks: !managedTimer() && (presentingRef.current || simulationRef.current.presentationActive),
           }),
         )
       }
@@ -357,7 +637,7 @@ export function useFarfield() {
       const at = Date.now()
       setSession((current) =>
         reconcileSession(current, at, {
-          deferBreaks: presentingRef.current || simulationRef.current.presentationActive,
+          deferBreaks: !managedTimer() && (presentingRef.current || simulationRef.current.presentationActive),
         }),
       )
     }
@@ -367,7 +647,7 @@ export function useFarfield() {
       window.clearInterval(interval)
       document.removeEventListener('visibilitychange', onVis)
     }
-  }, [])
+  }, [managedTimer])
 
   useEffect(() => {
     document.title = titleForState(session, now)
@@ -391,6 +671,8 @@ export function useFarfield() {
     simulation.virtualPeerHoldsLease,
     simulation.presentationActive,
     presenting,
+    lease?.role,
+    roomSyncStatus,
   ])
 
   useEffect(() => {
@@ -412,18 +694,19 @@ export function useFarfield() {
   useEffect(() => {
     const stopDesktop = platformRef.current.desktop.onAction((action) => {
       const at = Date.now()
-      if (action.type === 'pause') setSession((current) => pauseSession(current, at))
-      if (action.type === 'resume') setSession((current) => resumeSession(current, at))
-      if (action.type === 'snooze') setSession((current) => snoozeBreak(current, at, action.minutes))
+      if (action.type === 'pause') void changeTimer((current) => pauseSession(current, at))
+      if (action.type === 'resume') void changeTimer((current) => resumeSession(current, at))
+      if (action.type === 'snooze') void changeTimer((current) => snoozeBreak(current, at, action.minutes))
       if (action.type === 'switch_mode') {
         const profile = findProfile(allProfiles(storeRef.current), action.profileId)
-        setSession((current) => applyProfile(current, profile))
+        void changeTimer((current) => applyProfile(current, profile))
       }
     })
     const desktopPoll = window.setInterval(() => {
       void platformRef.current.desktop.getStatus().then((status) => {
         if (!status.available) return
         if (status.presentationActive) setPresenting(true)
+        if (managedTimer()) return
         if (status.idleMs >= settingsRef.current.idleThresholdSec * 1000) {
           setSession((current) => {
             const result = applyIdleAwareness(
@@ -460,11 +743,11 @@ export function useFarfield() {
       window.removeEventListener('pointerdown', mark)
       window.removeEventListener('keydown', mark)
     }
-  }, [])
+  }, [changeTimer, managedTimer])
 
   useEffect(() => {
     const idleMs = simulation.idleMs
-    if (idleMs == null) return
+    if (idleMs == null || managedTimer()) return
     setSession((current) => {
       const result = applyIdleAwareness(
         current,
@@ -477,9 +760,10 @@ export function useFarfield() {
       if (result.reason) setStatusNote(result.reason)
       return result.state
     })
-  }, [simulation.idleMs, store.settings.idlePolicy, store.settings.idleThresholdSec])
+  }, [simulation.idleMs, store.settings.idlePolicy, store.settings.idleThresholdSec, managedTimer])
 
   useEffect(() => {
+    if (managedTimer()) return
     if (simulation.sleeping) {
       sleepStartedRef.current = Date.now()
       return
@@ -490,9 +774,10 @@ export function useFarfield() {
       setStatusNote('Reconciled after simulated sleep / wake.')
       sleepStartedRef.current = null
     }
-  }, [simulation.sleeping])
+  }, [simulation.sleeping, managedTimer])
 
   useEffect(() => {
+    if (managedTimer()) return
     if (simulation.suspended) {
       suspendedAtRef.current = Date.now()
       return
@@ -510,22 +795,23 @@ export function useFarfield() {
       setStatusNote(result.reason)
       suspendedAtRef.current = null
     }
-  }, [simulation.suspended, store.settings.idlePolicy, store.settings.idleThresholdSec])
+  }, [simulation.suspended, store.settings.idlePolicy, store.settings.idleThresholdSec, managedTimer])
 
   useEffect(() => {
-    platformRef.current = createPlatform(store.device, {
-      relayUrl: activeRelayUrl,
-      roomId: store.settings.roomId,
-      roomToken: store.settings.roomToken,
+    coordinatorRef.current.stop()
+    const previousPlatform = platformRef.current
+    previousPlatform.sync.dispose?.()
+    platformRef.current = createPlatform(store.device, relayAuthRef.current)
+    const coordinator = new DeviceLeaseCoordinator(store.device, platformRef.current.sync)
+    coordinatorRef.current = coordinator
+    const platform = platformRef.current
+    void coordinator.start()
+    if (!activeRelayUrl) setRelayOk(false)
+    else void fetchRelayHealth(activeRelayUrl).then((result) => {
+      if (coordinatorRef.current === coordinator) setRelayOk(result.ok)
     })
-    coordinatorRef.current = new DeviceLeaseCoordinator(store.device, platformRef.current.sync)
-    void coordinatorRef.current.start()
-    if (!activeRelayUrl) {
-      setRelayOk(false)
-      return
-    }
-    void fetchRelayHealth(activeRelayUrl).then((result) => setRelayOk(result.ok))
-  }, [store.device, activeRelayUrl, store.settings.roomId, store.settings.roomToken])
+    return () => { coordinator.stop(); platform.sync.dispose?.() }
+  }, [store.device, activeRelayUrl, pairedRelayUrl, store.settings.roomId, store.settings.roomToken])
 
   useEffect(() => {
     let cancelled = false
@@ -543,31 +829,31 @@ export function useFarfield() {
 
   useEffect(() => {
     const at = Date.now()
+    if (managedTimer()) return
     if (presenting || simulation.presentationActive) {
       setSession((current) => deferActiveBreak(current, at))
       return
     }
     setSession((current) => (current.deferredBreak ? releaseDeferredBreak(current, at) : current))
-  }, [presenting, simulation.presentationActive])
+  }, [presenting, simulation.presentationActive, managedTimer])
 
   const start = useCallback(async () => {
     await unlockAudio()
-    setSession((current) => startSession(current, Date.now()))
-  }, [])
+    await changeTimer((current, at) => startSession(current, at))
+  }, [changeTimer])
 
   const toggle = useCallback(async () => {
     await unlockAudio()
-    setSession((current) => {
-      const at = Date.now()
+    await changeTimer((current, at) => {
       if (current.phase === 'idle') return startSession(current, at)
       if (current.phase === 'paused') return resumeSession(current, at)
       return pauseSession(current, at)
     })
-  }, [])
+  }, [changeTimer])
 
   const reset = useCallback(() => {
-    setSession((current) => {
-      const result = resetSession(current, Date.now())
+    void changeTimer((current, at) => resetSession(current, at).state, (previous, _next, at) => {
+      const result = resetSession(previous, at)
       if (result.log) {
         setStore((existing) => {
           const next = appendSession(existing, result.log)
@@ -575,14 +861,12 @@ export function useFarfield() {
           return next
         })
       }
-      return result.state
     })
-  }, [])
+  }, [changeTimer])
 
   const selectProfile = useCallback((profile: Profile) => {
-    setSession((current) => applyProfile(current, profile))
-    updateSettings({ activeProfileId: profile.id })
-  }, [updateSettings])
+    void changeTimer((current) => applyProfile(current, profile), () => updateSettings({ activeProfileId: profile.id }))
+  }, [changeTimer, updateSettings])
 
   const saveProfile = useCallback((profile: Profile) => {
     setStore((current) => {
@@ -591,8 +875,8 @@ export function useFarfield() {
       saveStore(next)
       return next
     })
-    setSession((current) => (current.profile.id === profile.id ? applyProfile(current, profile) : current))
-  }, [])
+    if (sessionRef.current.profile.id === profile.id) void changeTimer((current) => applyProfile(current, profile))
+  }, [changeTimer])
 
   const addProfile = useCallback((base: Profile, name: string) => {
     const created = createCustomProfile(base, name)
@@ -607,11 +891,8 @@ export function useFarfield() {
       saveStore(next)
       return next
     })
-    setSession((current) => {
-      if (current.profile.id !== id) return current
-      return applyProfile(current, findProfile(profiles.filter((profile) => profile.id !== id), 'classic'))
-    })
-  }, [profiles])
+    if (sessionRef.current.profile.id === id) void changeTimer((current) => applyProfile(current, findProfile(profiles.filter((profile) => profile.id !== id), 'classic')))
+  }, [profiles, changeTimer])
 
   const restoreProfile = useCallback((id: string) => {
     setStore((current) => {
@@ -625,21 +906,17 @@ export function useFarfield() {
     const permission = await platformRef.current.requestNotificationPermission()
     const healthNow = await platformRef.current.getPermissionHealth()
     setHealth({ ...healthNow, notifications: permission })
-    const relay = await fetchRelayHealth(activeRelayRef.current)
+    const auth = relayAuthRef.current
+    const relay = await fetchRelayHealth(auth.relayUrl || activeRelayRef.current)
     setRelayOk(relay.ok)
     if (
       relay.ok &&
       relay.vapidPublicKey &&
       permission === 'granted' &&
-      store.settings.roomId &&
-      store.settings.roomToken
+      auth.relayUrl && auth.roomId && auth.roomToken && auth.relayUrl === relayAuthRef.current.relayUrl && auth.roomId === relayAuthRef.current.roomId && auth.roomToken === relayAuthRef.current.roomToken
     ) {
       await subscribeWebPush(
-        {
-          relayUrl: activeRelayRef.current,
-          roomId: store.settings.roomId,
-          roomToken: store.settings.roomToken,
-        },
+        auth,
         store.device,
         relay.vapidPublicKey,
       )
@@ -662,13 +939,13 @@ export function useFarfield() {
       }
       if (event.key === 'r' || event.key === 'R') reset()
       if ((event.key === 's' || event.key === 'S') && isBreakPhase(sessionRef.current.phase)) {
-        setSession((current) => snoozeBreak(current, Date.now(), 2))
+        void changeTimer((current, at) => snoozeBreak(current, at, 2))
       }
       if (event.key === 'm' || event.key === 'M') updateSettings({ muted: !settingsRef.current.muted })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [reset, toggle, updateSettings])
+  }, [reset, toggle, updateSettings, changeTimer])
 
   const remaining = remainingForDisplay(session, now)
   const desktop = platformRef.current.desktop
@@ -694,9 +971,12 @@ export function useFarfield() {
     lease,
     health,
     relayOk,
+    roomSyncStatus,
+    roomSyncMessage: [roomSyncMessage, roomActionNotice].filter(Boolean).join(' '),
     relayBuiltIn,
     relayDefault,
     activeRelayUrl,
+    pairedRelayUrl,
     statusNote,
     installHint,
     presenting,
@@ -708,14 +988,14 @@ export function useFarfield() {
     start,
     toggle,
     reset,
-    pause: () => setSession((current) => pauseSession(current, Date.now())),
-    resume: () => setSession((current) => resumeSession(current, Date.now())),
-    snooze: (minutes: 2 | 5) => setSession((current) => snoozeBreak(current, Date.now(), minutes)),
-    skip: () => setSession((current) => skipBreak(current, Date.now())),
-    complete: () => setSession((current) => completeBreak(current, Date.now())),
+    pause: () => void changeTimer((current, at) => pauseSession(current, at)),
+    resume: () => void changeTimer((current, at) => resumeSession(current, at)),
+    snooze: (minutes: 2 | 5) => void changeTimer((current, at) => snoozeBreak(current, at, minutes)),
+    skip: () => void changeTimer((current, at) => skipBreak(current, at)),
+    complete: () => void changeTimer((current, at) => completeBreak(current, at)),
     practice: () => {
       void unlockAudio()
-      setSession((current) => practiceEyeRest(current, Date.now()))
+      void changeTimer((current, at) => practiceEyeRest(current, at))
     },
     testChime: async (tone: Profile['chimeTone']) => {
       await unlockAudio()
@@ -745,40 +1025,61 @@ export function useFarfield() {
     },
     createPairing: async () => {
       const resolved = await resolveRelayUrl(store.settings.relayUrl, window.location.origin)
-      const roomId = store.settings.roomId || `room_${randomToken(8)}`
-      const roomToken = store.settings.roomToken || randomToken(24)
-      updateSettings({ roomId, roomToken })
+      const sameRelay = !store.settings.roomRelayUrl || store.settings.roomRelayUrl === resolved.relayUrl
+      const roomId = (sameRelay && store.settings.roomId) || `room_${randomToken(8)}`
+      const roomToken = (sameRelay && store.settings.roomToken) || randomToken(24)
+      if (!resolved.relayUrl || !await registerRoom({ relayUrl: resolved.relayUrl, roomId, roomToken })) {
+        setRoomSyncMessage('Could not create the room. Check the relay connection.')
+        return { roomId: '', roomToken: '' }
+      }
+      const client = new RoomTimerClient({ relayUrl: resolved.relayUrl, roomId, roomToken })
+      const read = await client.read()
+      if (read.status === 'ok' && !read.observation.envelope.timer) {
+        const at = Date.now()
+        const local = sessionRef.current
+        const seeded = await client.write(0, reconcileSession(local.deferredBreak && local.phase !== 'paused' ? releaseDeferredBreak(local, at) : local, at), at)
+        if (seeded.status !== 'ok' && seeded.status !== 'conflict') {
+          setRoomSyncMessage('Room created but timer initialization failed. Retry creating the pairing code.')
+          return { roomId: '', roomToken: '' }
+        }
+      } else if (read.status !== 'ok' && read.status !== 'unsupported') {
+        setRoomSyncMessage('Could not initialize the room timer. Retry when the relay is reachable.')
+        return { roomId: '', roomToken: '' }
+      }
+      updateSettings({ roomId, roomToken, roomRelayUrl: resolved.relayUrl })
       setActiveRelayUrl(resolved.relayUrl)
       setRelayBuiltIn(resolved.builtIn)
       setRelayDefault(resolved.defaultRelay)
       setRelayOk(resolved.ok)
-      if (resolved.relayUrl) {
-        await registerRoom({ relayUrl: resolved.relayUrl, roomId, roomToken })
-      }
       return { roomId, roomToken }
     },
     joinPairing: async (roomId: string, roomToken: string, relayUrl?: string) => {
       const nextRelay = relayUrl || activeRelayRef.current || store.settings.relayUrl
-      updateSettings({ roomId, roomToken, relayUrl: persistedRelayUrl(nextRelay) })
-      if (nextRelay) await registerRoom({ relayUrl: nextRelay, roomId, roomToken })
+      if (!nextRelay || !await registerRoom({ relayUrl: nextRelay, roomId, roomToken })) {
+        setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
+        return
+      }
+      updateSettings({ roomId, roomToken, roomRelayUrl: nextRelay.replace(/\/$/, ''), relayUrl: persistedRelayUrl(nextRelay) })
+      setActiveRelayUrl(nextRelay.replace(/\/$/, ''))
     },
     confirmPendingPairing: async () => {
       if (!pendingPairing || pendingPairing.status !== 'confirm') return
       const nextRelay = pendingPairing.relay
+      if (!nextRelay || !await registerRoom({
+        relayUrl: nextRelay, roomId: pendingPairing.roomId, roomToken: pendingPairing.token,
+      })) {
+        setRoomSyncMessage('Could not join the room. Check the pairing code and relay.')
+        return
+      }
       updateSettings({
         roomId: pendingPairing.roomId,
         roomToken: pendingPairing.token,
+        roomRelayUrl: nextRelay.replace(/\/$/, ''),
         relayUrl: persistedRelayUrl(nextRelay),
       })
+      setActiveRelayUrl(nextRelay.replace(/\/$/, ''))
       setPendingPairing(null)
       clearPairingLocation()
-      if (nextRelay) {
-        await registerRoom({
-          relayUrl: nextRelay,
-          roomId: pendingPairing.roomId,
-          roomToken: pendingPairing.token,
-        })
-      }
     },
     cancelPendingPairing: () => {
       setPendingPairing(null)

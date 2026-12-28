@@ -11,18 +11,23 @@ export class LocalSyncTransport implements SyncTransport {
   private listeners = new Set<(message: SyncMessage) => void>()
 
   private readonly self: DeviceIdentity
+  private readonly leaseKey: string
+  private readonly peersKey: string
+  private readonly storageListener: (event: StorageEvent) => void
 
-  constructor(self: DeviceIdentity) {
+  constructor(self: DeviceIdentity, roomId = '') {
     this.self = self
+    const suffix = roomId ? `.${roomId}` : ''
+    this.leaseKey = LEASE_KEY + suffix
+    this.peersKey = PEERS_KEY + suffix
     if (typeof BroadcastChannel !== 'undefined') {
-      this.channel = new BroadcastChannel(CHANNEL)
+      this.channel = new BroadcastChannel(CHANNEL + suffix)
       this.channel.onmessage = (event: MessageEvent<SyncMessage>) => {
         this.emit(event.data)
       }
     }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('storage', (event) => {
-        if (event.key !== LEASE_KEY || !event.newValue) return
+    this.storageListener = (event) => {
+        if (event.key !== this.leaseKey || !event.newValue) return
         try {
           const lease = JSON.parse(event.newValue) as DeviceLease
           this.emit({
@@ -34,15 +39,22 @@ export class LocalSyncTransport implements SyncTransport {
         } catch {
           /* ignore malformed peer writes */
         }
-      })
     }
+    if (typeof window !== 'undefined') window.addEventListener('storage', this.storageListener)
+  }
+
+  dispose(): void {
+    this.channel?.close()
+    this.channel = null
+    this.listeners.clear()
+    if (typeof window !== 'undefined') window.removeEventListener('storage', this.storageListener)
   }
 
   async publish(message: SyncMessage): Promise<void> {
     this.channel?.postMessage(message)
     this.rememberPeer(message.from)
     if (message.lease !== undefined) {
-      localStorage.setItem(LEASE_KEY, JSON.stringify(message.lease))
+      localStorage.setItem(this.leaseKey, JSON.stringify(message.lease))
     }
   }
 
@@ -53,7 +65,7 @@ export class LocalSyncTransport implements SyncTransport {
 
   async readLease(): Promise<DeviceLease | null> {
     try {
-      const raw = localStorage.getItem(LEASE_KEY)
+      const raw = localStorage.getItem(this.leaseKey)
       return raw ? (JSON.parse(raw) as DeviceLease) : null
     } catch {
       return null
@@ -61,8 +73,8 @@ export class LocalSyncTransport implements SyncTransport {
   }
 
   async writeLease(lease: DeviceLease | null): Promise<void> {
-    if (!lease) localStorage.removeItem(LEASE_KEY)
-    else localStorage.setItem(LEASE_KEY, JSON.stringify(lease))
+    if (!lease) localStorage.removeItem(this.leaseKey)
+    else localStorage.setItem(this.leaseKey, JSON.stringify(lease))
     await this.publish({
       type: 'lease',
       from: this.self,
@@ -73,7 +85,7 @@ export class LocalSyncTransport implements SyncTransport {
 
   async listPeers(): Promise<DeviceIdentity[]> {
     try {
-      const raw = localStorage.getItem(PEERS_KEY)
+      const raw = localStorage.getItem(this.peersKey)
       const peers = raw ? (JSON.parse(raw) as DeviceIdentity[]) : []
       return peers.filter((peer) => peer.deviceId !== this.self.deviceId)
     } catch {
@@ -84,13 +96,13 @@ export class LocalSyncTransport implements SyncTransport {
   private rememberPeer(peer: DeviceIdentity): void {
     const existing = (() => {
       try {
-        return JSON.parse(localStorage.getItem(PEERS_KEY) ?? '[]') as DeviceIdentity[]
+        return JSON.parse(localStorage.getItem(this.peersKey) ?? '[]') as DeviceIdentity[]
       } catch {
         return [] as DeviceIdentity[]
       }
     })()
     const next = [...existing.filter((item) => item.deviceId !== peer.deviceId), peer].slice(-12)
-    localStorage.setItem(PEERS_KEY, JSON.stringify(next))
+    localStorage.setItem(this.peersKey, JSON.stringify(next))
   }
 
   private emit(message: SyncMessage): void {

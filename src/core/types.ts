@@ -115,6 +115,7 @@ export interface AppSettings {
   relayUrl: string
   roomId: string
   roomToken: string
+  roomRelayUrl: string
 }
 
 export interface ScheduledAlert {
@@ -125,6 +126,7 @@ export interface ScheduledAlert {
   body: string
   tag?: string
   cue?: 'start' | 'return'
+  roomTimer?: { roomId: string; revision: number; sessionId: string; fireAt: number }
 }
 
 export interface HorizonPlan {

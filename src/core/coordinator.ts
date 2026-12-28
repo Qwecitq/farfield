@@ -12,6 +12,7 @@ export class DeviceLeaseCoordinator {
   private lastInputAt = 0
   private peers: DeviceIdentity[] = []
   private unsubscribe: (() => void) | null = null
+  private generation = 0
 
   readonly self: DeviceIdentity
   private readonly transport: SyncTransport
@@ -22,8 +23,11 @@ export class DeviceLeaseCoordinator {
   }
 
   async start(): Promise<void> {
+    const generation = ++this.generation
+    this.unsubscribe?.()
     this.lease = await this.transport.readLease()
     this.peers = await this.transport.listPeers()
+    if (generation !== this.generation) return
     this.unsubscribe = this.transport.subscribe((message) => {
       if (message.lease !== undefined) this.lease = message.lease
       this.peers = [
@@ -34,6 +38,7 @@ export class DeviceLeaseCoordinator {
   }
 
   stop(): void {
+    this.generation += 1
     this.unsubscribe?.()
     this.unsubscribe = null
   }
@@ -43,6 +48,14 @@ export class DeviceLeaseCoordinator {
   }
 
   async heartbeat(now: number, manual = false): Promise<LeaseSnapshot> {
+    if (this.transport.claimLease) {
+      const canonical = await this.transport.claimLease(now, this.lastInputAt || now, manual)
+      if (canonical !== undefined) {
+        this.lease = canonical
+        this.peers = await this.transport.listPeers()
+        return this.snapshot(now)
+      }
+    }
     const current = (await this.transport.readLease()) ?? this.lease
     const next = applyClaim(current, {
       device: this.self,
