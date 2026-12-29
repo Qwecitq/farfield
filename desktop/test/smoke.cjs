@@ -28,6 +28,9 @@ if (process.platform === 'darwin') app.setActivationPolicy('accessory')
 let window, floating, refitWindow
 const stage = name => console.log('[farfield-smoke stage]', name)
 const timeout = setTimeout(() => { console.error('Desktop smoke timed out.'); app.exit(1) }, 45_000)
+// Prevent implicit last-window auto-quit while the isolated smoke session is
+// quiesced. The successful path requests normal app.quit() only after teardown.
+app.on('window-all-closed', () => stage('all hidden windows closed'))
 app.on('quit', () => { clearTimeout(timeout); stage('quit event (profile cleanup delegated to parent)') })
 app.whenReady().then(async () => {
   stage('ready: configure isolated session')
@@ -232,11 +235,38 @@ app.whenReady().then(async () => {
   stage('upgrade migration: explicit consent/reload end')
   const migrationOk=enabled && retainedConsent && migrated.device.deviceId===legacy.deviceId &&
     migrated.settings.alertVolume===legacy.volume && armed===1
-  console.log(JSON.stringify({packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenFullDisplayCoverage:fullCoverageOk,nativeUpgradeRequiresReenable:migrationOk,acceptedOverlayCoverage:coverage.coverage,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}))
+  const functionalReceipt = {packaged:Boolean(archive),floatRendered:miniOk,floatSingleWindow:sameWindow,floatStaleUnavailable:stale.phase==='Timer unavailable',floatDismissed:closeEvents===1,floatActualAppMirror:actualUiMirror,hiddenFullDisplayCoverage:fullCoverageOk,nativeUpgradeRequiresReenable:migrationOk,acceptedOverlayCoverage:coverage.coverage,hiddenWorkAreaRefit:refitOk,rendered:result.rendered,bridge:result.bridge,inactive:result.inactive,accepted:result.accepted,retired:result.retired,replayRejected:result.replayRejected,armed,released,node:result.node,relaySkipped:result.relay?.skipped??false,relay:result.relay?.ok,relayStatus:result.relay?.status,relayTimerSync:result.relay?.body?.timerSync}
+  console.log(JSON.stringify({...functionalReceipt,cleanTeardown:false}))
   if(!miniOk || !actualUiMirror || !fullCoverageOk || !refitOk || !migrationOk || !result.rendered || !result.bridge || !result.inactive || !result.accepted || !result.retired || !result.replayRejected || armed!==1 || released!==1 || result.node!=='undefined' || (!skipHealth && !result.relay?.ok)) throw Error('smoke assertions failed')
-  // The last window's manual destroy invokes Electron's normal auto-quit,
-  // which can race app.exit and leave Mac runner helpers holding CI pipes.
-  // All assertions are complete. Exit once; the outer process owns profile cleanup.
-  stage('all assertions passed: single app.exit(0)')
-  app.exit(0)
+  // In CI, Electron can emit 'quit' but stall in native finalization when an
+  // active renderer, audio context, network handler, or worker is torn down
+  // concurrently with app.exit(). Release the isolated resources explicitly
+  // while Electron is fully running, then exercise ordinary app.quit().
+  stage('teardown: release shield and mini window')
+  shield.release(true)
+  floating.close()
+  if (refitWindow && !refitWindow.isDestroyed()) refitWindow.destroy()
+  stage('teardown: navigate hidden primary away from the app')
+  await window.loadURL('about:blank')
+  stage('teardown: destroy hidden primary')
+  window.destroy()
+  if (BrowserWindow.getAllWindows().length!==0) throw Error('hidden windows survived teardown')
+  stage('teardown: remove isolated IPC handlers')
+  for (const channel of ['farfield:break-shield','farfield:float-show','farfield:float-update']) ipcMain.removeHandler(channel)
+  for (const channel of ['farfield:float-close','farfield:float-action']) ipcMain.removeAllListeners(channel)
+  stage('teardown: close isolated session resources')
+  ses.setPermissionRequestHandler(null)
+  ses.setPermissionCheckHandler(null)
+  ses.flushStorageData()
+  await ses.clearStorageData({storages:['serviceworkers','cachestorage']})
+  await ses.closeAllConnections()
+  ses.protocol.unhandle('https')
+  ses.protocol.unhandle('http')
+  stage('teardown: all isolated resources closed')
+  // Yield a native event cycle after explicit destruction. No force exit,
+  // no platform bypass: the WATCHDOG must still observe true child code zero.
+  await new Promise(resolve=>setTimeout(resolve,100))
+  console.log(JSON.stringify({...functionalReceipt,cleanTeardown:true}))
+  stage('all assertions and explicit teardown passed: normal app.quit()')
+  app.quit()
 }).catch(error=>{console.error('Smoke failed:',error.message); app.exit(1)})

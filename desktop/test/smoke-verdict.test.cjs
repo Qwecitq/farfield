@@ -11,6 +11,7 @@ test('successful status requires all real functional flags and actual zero exit'
   assert.equal(smokeExitCode({code:0,result,expected}),0)
   assert.equal(smokeExitCode({code:0,result:null,expected}),1)
   assert.equal(smokeExitCode({code:0,result:{...result,hiddenFullDisplayCoverage:false},expected}),1)
+  assert.equal(smokeExitCode({code:0,result:{...result,cleanTeardown:false},expected}),1)
   assert.equal(smokeExitCode({code:0,result:{...result,nativeUpgradeRequiresReenable:false},expected}),1)
   assert.equal(smokeExitCode({code:3,result,expected}),3)
   assert.equal(smokeExitCode({code:null,signal:'SIGTERM',result,expected}),1)

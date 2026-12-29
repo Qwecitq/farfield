@@ -1,7 +1,7 @@
 {
   "name": "farfield",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "A calm 20-20-20 eye-rest timer for academic and scientific work.",
   "license": "MIT",
   "homepage": "https://qwecitq.github.io/farfield/",

@@ -1,7 +1,7 @@
 'use strict'
 
 const TRUE_FLAGS = Object.freeze([
-  'floatRendered','floatSingleWindow','floatStaleUnavailable','floatDismissed','floatActualAppMirror',
+  'cleanTeardown','floatRendered','floatSingleWindow','floatStaleUnavailable','floatDismissed','floatActualAppMirror',
   'hiddenFullDisplayCoverage','nativeUpgradeRequiresReenable','hiddenWorkAreaRefit',
   'rendered','bridge','inactive','accepted','retired','replayRejected',
 ])
